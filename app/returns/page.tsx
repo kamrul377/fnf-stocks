@@ -1,199 +1,234 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { collection, limit, orderBy, query } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useQ, useAction } from "@/lib/hooks";
 import { useAuth } from "@/components/AuthProvider";
-import { Card, Msg, Need, btn, btn2, inp } from "@/components/ui";
-import { receiveDevice, recoverFiber } from "@/services/inventoryService";
+import { Msg, Need } from "@/components/ui";
+import { receiveDevice, receiveStock, recoverFiber } from "@/services/inventoryService";
 import { ClientFiber, DeviceSerial, InventoryItem, StockTransaction, UserProfile } from "@/types/inventory";
 
-const FIELD = ["ASSIGNED_CLIENT", "ASSIGNED_POP", "WITH_TECHNICIAN"] as const;
-type FieldStatus = (typeof FIELD)[number];
-const WHERE: Record<FieldStatus, { icon: string; label: string; cls: string }> = {
-  ASSIGNED_CLIENT: { icon: "🏠", label: "At client", cls: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" },
-  ASSIGNED_POP: { icon: "📡", label: "At POP", cls: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300" },
-  WITH_TECHNICIAN: { icon: "👤", label: "With staff", cls: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" },
+const WHERE: Record<string, { label: string; cls: string }> = {
+  ASSIGNED_CLIENT: { label: "At client", cls: "bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300" },
+  ASSIGNED_POP: { label: "At POP", cls: "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300" },
+  WITH_TECHNICIAN: { label: "With staff", cls: "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300" },
 };
 type Cond = "GOOD" | "FAULTY";
-const card = "rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5";
-const when = (d: DeviceSerial) => d.history[d.history.length - 1]?.at ?? 0;
+const card = "rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
+const muted = "text-slate-500 dark:text-slate-400";
+const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 dark:border-slate-700 dark:bg-slate-950";
+const primary = "rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-40";
+const ghost = "rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800";
+const when = (d: DeviceSerial) => d.history?.[d.history.length - 1]?.at ?? 0;
+const m = (n: number) => `${n.toLocaleString("en-BD")} m`;
+const outstanding = (f: ClientFiber) => f.issued - f.recovered - f.lost;
 
-function Stat({ icon, label, value, tone = "" }: { icon: string; label: string; value: React.ReactNode; tone?: string }) {
+function FiberCard({ f }: { f: ClientFiber }) {
+  const { user } = useAuth();
+  const { msg, run } = useAction();
+  const [len, setLen] = useState("");
+  const [note, setNote] = useState("");
+  const out = outstanding(f), n = Number(len), valid = len !== "" && n >= 0 && n <= out;
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-      <div className="grid h-11 w-11 place-items-center rounded-xl bg-teal-50 text-xl dark:bg-teal-950/40">{icon}</div>
-      <div><div className="text-xs text-slate-500">{label}</div><div className={`text-xl font-semibold ${tone}`}>{value}</div></div>
-    </div>
-  );
-}
-
-function RecoverRow({ f }: { f: ClientFiber }) {
-  const { user } = useAuth(); const { msg, run } = useAction();
-  const out = f.issued - f.recovered - f.lost;
-  const [len, setLen] = useState(""); const [note, setNote] = useState("");
-  const n = Number(len); const valid = len !== "" && n >= 0 && n <= out;
-  return (
-    <div className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm dark:border-slate-800">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div><b>🏠 Client {f.client_id}</b> <span className="text-slate-500">· {f.item_name}</span></div>
-        <div className="text-xs text-slate-500">Issued {f.issued} m · Recovered {f.recovered} m · Loss {f.lost} m · <b className="text-amber-600">Outstanding {out} m</b></div>
+    <div className={`${card} space-y-3 p-4`}>
+      <div className="flex items-start justify-between gap-3">
+        <div><p className="font-semibold">Client {f.client_id}</p><p className={`text-sm ${muted}`}>{f.item_name}</p></div>
+        <p className="text-right"><span className="block text-xl font-bold tabular-nums text-amber-600">{m(out)}</span><span className={`text-xs ${muted}`}>outstanding</span></p>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <input className={inp + " max-w-40"} type="number" min={0} max={out} placeholder="Got back (m)" value={len} onChange={e => setLen(e.target.value)} />
-        <input className={inp + " max-w-64"} placeholder="Note (optional)" value={note} onChange={e => setNote(e.target.value)} />
-        <button className={btn} disabled={!valid} onClick={() => user && run(() => recoverFiber(user, f.client_id, f.item_id, n, note), "Fiber received")}>Receive fiber</button>
+      <p className={`text-xs ${muted}`}>Issued {m(f.issued)}, recovered {m(f.recovered)}, loss {m(f.lost)}</p>
+      <div className="flex gap-2">
+        <input className={input} type="number" min={0} max={out} step="0.01" aria-label="Length received" placeholder="Length received (m)" value={len} onChange={(e) => setLen(e.target.value)} />
+        <button type="button" className={ghost} onClick={() => setLen(String(out))}>All</button>
       </div>
-      {valid && <p className={n < out ? "text-amber-600" : "text-emerald-600"}>Back to stock: {n} m · Loss: {out - n} m</p>}
-      {len !== "" && n > out && <p className="text-red-600">Cannot be more than {out} m.</p>}
+      <input className={input} aria-label="Note" placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      {valid && <p className={`text-sm ${n < out ? "text-amber-600" : "text-teal-600"}`}>Back to stock: {m(n)}. Recorded as loss: {m(out - n)}.</p>}
+      {len !== "" && !valid && <p role="alert" className="text-sm text-red-600">Enter a length from 0 to {m(out)}.</p>}
+      <button className={`${primary} w-full`} disabled={!valid} onClick={() => user && run(() => recoverFiber(user, f.client_id, f.item_id, n, note), "Fiber received")}>Receive fiber</button>
       <Msg m={msg} />
     </div>
   );
 }
 
+function MaterialForm({ items }: { items: InventoryItem[] }) {
+  const { user } = useAuth();
+  const { msg, run } = useAction();
+  const [f, setF] = useState({ id: "", qty: "", from: "", note: "" });
+  const item = items.find((i) => i.id === f.id);
+  const set = (patch: Partial<typeof f>) => setF((p) => ({ ...p, ...patch }));
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !item) return;
+    run(async () => { await receiveStock(user, item.id, Number(f.qty), f.from, f.note); setF({ id: "", qty: "", from: "", note: "" }); }, "Received into stock");
+  };
+  return (
+    <form onSubmit={submit} className={`${card} max-w-2xl space-y-4 p-5`}>
+      <div><h2 className="font-semibold">Unused fiber or accessories</h2><p className={`text-sm ${muted}`}>For material returned by staff or a POP. For a client disconnect, use the Client fiber tab.</p></div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm font-medium">Item
+          <select className={input} required value={f.id} onChange={(e) => set({ id: e.target.value })}>
+            <option value="">Choose an item</option>{items.filter((i) => i.tracking !== "SERIALIZED").map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+          </select>
+        </label>
+        <label className="text-sm font-medium">Quantity{item ? ` (${item.unit})` : ""}
+          <input className={input} required type="number" min={0.01} step="0.01" value={f.qty} onChange={(e) => set({ qty: e.target.value })} />
+        </label>
+        <label className="text-sm font-medium">Returned by
+          <input className={input} required placeholder="Staff name or POP" value={f.from} onChange={(e) => set({ from: e.target.value })} />
+        </label>
+        <label className="text-sm font-medium">Note
+          <input className={input} placeholder="Optional" value={f.note} onChange={(e) => set({ note: e.target.value })} />
+        </label>
+      </div>
+      <button className={primary}>Add to stock</button>
+      <Msg m={msg} />
+    </form>
+  );
+}
+
 export default function Returns() {
-  const { user, can } = useAuth(); const { msg, run } = useAction();
+  const { user, can } = useAuth();
+  const { msg, run } = useAction();
   const serials = useQ<DeviceSerial>(() => collection(db, "serials"), "s");
   const items = useQ<InventoryItem>(() => collection(db, "items"), "i");
-  const users = useQ<UserProfile>(() => collection(db, "users"), "u");
   const fiber = useQ<ClientFiber>(() => collection(db, "client_fiber"), "cf");
+  const usersOk = user?.role === "admin" || user?.role === "manager" || can("can_direct_withdraw") || can("can_create_users");
+  const users = useQ<UserProfile>(() => (usersOk ? collection(db, "users") : null), usersOk ? "u" : "no-users");
   const ledgerOk = can("can_view_full_ledger");
   const tx = useQ<StockTransaction>(() => (ledgerOk ? query(collection(db, "transactions"), orderBy("at", "desc"), limit(200)) : null), ledgerOk ? "t" : "none");
 
-  const [tab, setTab] = useState<"devices" | "fiber">("devices");
-  const [q, setQ] = useState(""); const [filter, setFilter] = useState<"ALL" | FieldStatus>("ALL");
-  const [sel, setSel] = useState<string[]>([]); const [cond, setCond] = useState<Record<string, Cond>>({}); const [note, setNote] = useState("");
+  const [tab, setTab] = useState<"devices" | "fiber" | "material">("devices");
+  const [q, setQ] = useState("");
+  const [where, setWhere] = useState("");
+  const [sel, setSel] = useState<Record<string, Cond>>({});
+  const [note, setNote] = useState("");
 
-  const itemName = (id: string) => items.find(i => i.id === id)?.name ?? id;
-  const holder = (d: DeviceSerial) => d.status === "WITH_TECHNICIAN" ? (users.find(u => u.uid === d.holder_ref)?.name ?? "Staff") : (d.holder_ref ?? "—");
+  const itemName = (id: string) => items.find((i) => i.id === id)?.name ?? "Unknown item";
+  const holder = (d: DeviceSerial) => d.status === "WITH_TECHNICIAN" ? (users.find((u) => u.uid === d.holder_ref)?.name ?? "Staff") : (d.holder_ref || "Unknown");
+  const inField = serials.filter((d) => d.status in WHERE);
+  const k = q.trim().toLowerCase();
+  const list = inField
+    .filter((d) => (!where || d.status === where) && `${d.serial_number} ${d.mac_address ?? ""} ${holder(d)} ${itemName(d.item_id)}`.toLowerCase().includes(k))
+    .sort((a, b) => when(b) - when(a));
+  const picked = inField.filter((d) => sel[d.serial_number]);
+  const faulty = picked.filter((d) => sel[d.serial_number] === "FAULTY").length;
+  const fiberOut = fiber.filter((f) => outstanding(f) > 0);
+  const recent = tx.filter((t) => t.type === "RETURN").slice(0, 6);
 
-  const inField = useMemo(() => serials.filter(d => (FIELD as readonly string[]).includes(d.status)), [serials]);
-  const count = (s: FieldStatus) => inField.filter(d => d.status === s).length;
-  const list = useMemo(() => {
-    const k = q.trim().toLowerCase();
-    return inField.filter(d => (filter === "ALL" || d.status === filter) &&
-      (!k || `${d.serial_number} ${d.mac_address ?? ""} ${holder(d)} ${itemName(d.item_id)}`.toLowerCase().includes(k))).sort((a, b) => when(b) - when(a));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inField, q, filter, users, items]);
-
-  const toggle = (sn: string) => setSel(s => (s.includes(sn) ? s.filter(x => x !== sn) : [...s, sn]));
-  const allSel = list.length > 0 && list.every(d => sel.includes(d.serial_number));
-  const setC = (sn: string, c: Cond) => setCond(p => ({ ...p, [sn]: c }));
-
+  const choose = (sn: string, c?: Cond) => setSel((p) => {
+    const next = { ...p };
+    if (c) next[sn] = c; else delete next[sn];
+    return next;
+  });
+  // A scanned serial or a single match gets selected on Enter
+  const onEnter = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter" || !k) return;
+    const hit = list.find((d) => d.serial_number.toLowerCase() === k) ?? (list.length === 1 ? list[0] : undefined);
+    if (hit) { choose(hit.serial_number, "GOOD"); setQ(""); }
+  };
   const receive = () => {
-    if (!user || !sel.length) return;
+    if (!user) return;
     run(async () => {
-      for (const sn of sel) {
-        const d = serials.find(x => x.serial_number === sn)!;
-        await receiveDevice(user, sn, cond[sn] ?? "GOOD", holder(d), note);
+      for (const d of picked) {
+        await receiveDevice(user, d.serial_number, sel[d.serial_number], holder(d), note);
+        choose(d.serial_number); // drop each one as it succeeds, so a retry skips it
       }
-      setSel([]); setNote("");
-    }, `${sel.length} device(s) received into store`);
+      setNote("");
+    }, `${picked.length} device(s) received`);
   };
 
-  const fiberOut = fiber.filter(f => f.issued - f.recovered - f.lost > 0);
-  const fiberShown = fiberOut.filter(f => !q.trim() || f.client_id.toLowerCase().includes(q.trim().toLowerCase()));
-  const totOut = fiberOut.reduce((a, f) => a + (f.issued - f.recovered - f.lost), 0);
-  const totLoss = fiber.reduce((a, f) => a + f.lost, 0);
-  const recent = tx.filter(t => t.type === "RETURN" && t.note?.startsWith("Received")).slice(0, 8);
+  const tabs = [["devices", "Devices", inField.length], ["fiber", "Client fiber", fiberOut.length], ["material", "Fiber / material return", null]] as const;
 
   return (
     <Need p="can_manage_rma_returns">
-      <div className="space-y-6">
-        <div><h1 className="text-xl font-semibold">Receive from Field</h1>
-          <p className="text-sm text-slate-500">Client disconnect, POP pull-out, or staff returning items. Everything you receive goes back to the store.</p></div>
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat icon="🏠" label="Devices at clients" value={count("ASSIGNED_CLIENT")} />
-          <Stat icon="📡" label="Devices at POPs" value={count("ASSIGNED_POP")} />
-          <Stat icon="👤" label="Devices with staff" value={count("WITH_TECHNICIAN")} />
-          <Stat icon="🧵" label="Fiber out in field" value={`${totOut.toLocaleString("en-BD")} m`} tone="text-amber-600" />
+      <div className="space-y-4 text-slate-900 dark:text-slate-100">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Receive from field</h1>
+          <p className={`text-sm ${muted}`}>Bring devices and material back to the store after a disconnect, POP removal or staff return.</p>
         </div>
 
-        <div className={card + " space-y-3"}>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
-              {([["devices", "📟 Devices"], ["fiber", "🧵 Fiber"]] as const).map(([k, l]) => (
-                <button key={k} onClick={() => setTab(k)} className={`rounded-lg px-4 py-1.5 text-sm transition ${tab === k ? "bg-white font-medium shadow-sm dark:bg-slate-700" : "text-slate-500"}`}>{l}</button>
-              ))}
-            </div>
-            <input className={inp + " sm:ml-auto sm:max-w-sm"} placeholder={tab === "devices" ? "Search client ID, serial, MAC, staff, item…" : "Search client ID…"} value={q} onChange={e => setQ(e.target.value)} />
-          </div>
-          {tab === "devices" && (
-            <div className="flex flex-wrap gap-1.5">
-              {(["ALL", ...FIELD] as const).map(s => (
-                <button key={s} onClick={() => setFilter(s)} className={`rounded-full border px-3 py-1 text-xs transition ${filter === s ? "border-brand bg-brand text-white" : "border-slate-300 dark:border-slate-700"}`}>
-                  {s === "ALL" ? `All in field (${inField.length})` : `${WHERE[s].icon} ${WHERE[s].label} (${count(s)})`}</button>
-              ))}
-            </div>
-          )}
+        <div className="flex gap-6 overflow-x-auto border-b border-slate-200 dark:border-slate-800">
+          {tabs.map(([key, label, n]) => (
+            <button key={key} onClick={() => { setTab(key); setQ(""); }} aria-pressed={tab === key}
+              className={`whitespace-nowrap border-b-2 py-3 text-sm font-semibold ${tab === key ? "border-teal-600 text-teal-700 dark:text-teal-300" : `border-transparent ${muted}`}`}>
+              {label}{n !== null && <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs dark:bg-slate-800">{n}</span>}
+            </button>
+          ))}
         </div>
 
-        {tab === "devices" ? (
-          <div className={card + " space-y-3"}>
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allSel} onChange={() => setSel(allSel ? [] : list.map(d => d.serial_number))} /> Select all ({list.length})</label>
-              <span className="text-xs text-slate-500">Good = back in stock, can be issued again · Faulty = goes to RMA</span>
+        {tab === "devices" && (
+          <>
+            <p className={`text-sm ${muted}`}>1. Scan or search. 2. Mark each device Good (back to stock) or Faulty (to RMA). 3. Confirm at the bottom.</p>
+            <div className="flex flex-wrap gap-2">
+              <div className="min-w-[14rem] flex-1">
+                <input className={input} autoFocus aria-label="Search devices" placeholder="Scan serial, or search MAC, client, staff, item" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onEnter} />
+              </div>
+              {[["", "All"], ...Object.entries(WHERE).map(([key, w]) => [key, w.label])].map(([key, label]) => (
+                <button key={key} onClick={() => setWhere(key)} aria-pressed={where === key} className={where === key ? primary : ghost}>{label}</button>
+              ))}
             </div>
-            {list.length === 0 && <p className="py-8 text-center text-sm text-slate-500">{inField.length === 0 ? "No devices are out in the field." : "No devices match your search."}</p>}
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {list.map(d => {
-                const w = WHERE[d.status as FieldStatus], c = cond[d.serial_number] ?? "GOOD";
+
+            <ul className={`${card} divide-y divide-slate-200 overflow-hidden dark:divide-slate-800`}>
+              {list.map((d) => {
+                const c = sel[d.serial_number];
                 return (
-                  <div key={d.serial_number} className="flex flex-wrap items-center gap-3 py-3">
-                    <input type="checkbox" checked={sel.includes(d.serial_number)} onChange={() => toggle(d.serial_number)} />
-                    <div className="min-w-[10rem] flex-1">
-                      <div className="font-medium">{itemName(d.item_id)}</div>
-                      <div className="text-xs text-slate-500">{d.serial_number}{d.mac_address ? ` · ${d.mac_address}` : ""}</div>
+                  <li key={d.serial_number} className={`flex flex-wrap items-center gap-3 p-4 ${c === "GOOD" ? "bg-teal-50 dark:bg-teal-950/30" : c === "FAULTY" ? "bg-rose-50 dark:bg-rose-950/30" : ""}`}>
+                    <div className="min-w-[12rem] flex-1">
+                      <p className="font-semibold">{itemName(d.item_id)}</p>
+                      <p className={`font-mono text-xs ${muted}`}>{d.serial_number}{d.mac_address ? `, ${d.mac_address}` : ""}</p>
                     </div>
-                    <div className="text-sm"><span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${w.cls}`}>{w.icon} {w.label}</span>
-                      <div className="mt-0.5 text-xs text-slate-500"><b>{holder(d)}</b> · since {new Date(when(d)).toLocaleDateString()}</div></div>
-                    <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
-                      <button type="button" onClick={() => setC(d.serial_number, "GOOD")} className={`rounded-md px-2.5 py-1 ${c === "GOOD" ? "bg-emerald-600 text-white" : "text-slate-500"}`}>Good</button>
-                      <button type="button" onClick={() => setC(d.serial_number, "FAULTY")} className={`rounded-md px-2.5 py-1 ${c === "FAULTY" ? "bg-red-600 text-white" : "text-slate-500"}`}>Faulty</button>
+                    <div className="min-w-[10rem]">
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${WHERE[d.status].cls}`}>{WHERE[d.status].label}</span>
+                      <p className={`mt-1 text-xs ${muted}`}>{holder(d)}, since {new Date(when(d)).toLocaleDateString("en-GB")}</p>
                     </div>
-                  </div>
+                    <div className="flex gap-2">
+                      {(["GOOD", "FAULTY"] as const).map((v) => (
+                        <button key={v} aria-pressed={c === v} onClick={() => choose(d.serial_number, c === v ? undefined : v)}
+                          className={`rounded-lg border px-4 py-2 text-sm font-semibold ${c !== v ? "border-slate-300 dark:border-slate-700" : v === "GOOD" ? "border-teal-600 bg-teal-600 text-white" : "border-rose-600 bg-rose-600 text-white"}`}>
+                          {v === "GOOD" ? "Good" : "Faulty"}
+                        </button>
+                      ))}
+                    </div>
+                  </li>
                 );
               })}
-            </div>
-            {sel.length > 0 && (
-              <div className="sticky bottom-3 flex flex-wrap items-center gap-2 rounded-xl border border-teal-300 bg-teal-50 p-3 shadow-lg dark:border-teal-900 dark:bg-teal-950">
-                <b className="text-sm">{sel.length} selected</b>
-                <input className={inp + " max-w-xs"} placeholder="Note (optional), e.g. client disconnected" value={note} onChange={e => setNote(e.target.value)} />
-                <button className={btn} onClick={receive}>✓ Receive into store</button>
-                <button className={btn2} onClick={() => setSel([])}>Clear</button>
+              {!list.length && <li className={`py-12 text-center text-sm ${muted}`}>{inField.length ? "No devices match your search." : "No devices are out in the field."}</li>}
+            </ul>
+
+            {picked.length > 0 && (
+              <div className={`${card} sticky bottom-3 z-10 flex flex-wrap items-center gap-3 p-3 shadow-xl`}>
+                <p className="text-sm font-semibold">{picked.length} selected: {picked.length - faulty} good, {faulty} faulty</p>
+                <div className="min-w-[12rem] flex-1"><input className={input} aria-label="Note" placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} /></div>
+                <button className={ghost} onClick={() => setSel({})}>Clear</button>
+                <button className={primary} onClick={receive}>Confirm receive</button>
               </div>
             )}
             <Msg m={msg} />
-          </div>
-        ) : (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-              <Stat icon="📤" label="Total issued to clients" value={`${fiber.reduce((a, f) => a + f.issued, 0).toLocaleString("en-BD")} m`} />
-              <Stat icon="📥" label="Total recovered" value={`${fiber.reduce((a, f) => a + f.recovered, 0).toLocaleString("en-BD")} m`} tone="text-emerald-600" />
-              <Stat icon="📉" label="Total loss" value={`${totLoss.toLocaleString("en-BD")} m`} tone="text-red-600" />
-            </div>
-            <div className={card + " space-y-3"}>
-              <h2 className="font-semibold">Fiber waiting to be received ({fiberShown.length})</h2>
-              {fiberShown.length === 0 && <p className="text-sm text-slate-500">{fiberOut.length === 0 ? "No fiber is outstanding at any client." : "No client matches your search."}</p>}
-              {fiberShown.map(f => <RecoverRow key={f.id ?? `${f.client_id}-${f.item_id}`} f={f} />)}
-            </div>
-          </div>
+          </>
         )}
 
-        {ledgerOk && (
-          <div className={card + " space-y-2"}>
-            <h2 className="font-semibold">Recently received</h2>
-            {recent.length === 0 && <p className="text-sm text-slate-500">Nothing received yet.</p>}
-            {recent.map(t => (
-              <div key={t.id} className="flex flex-wrap items-center gap-x-3 border-t border-slate-100 py-2 text-sm dark:border-slate-800">
-                <span className="text-xs text-slate-500">{new Date(t.at).toLocaleString()}</span>
-                <b>{t.item_name}</b>{t.serials?.[0] && <span className="text-xs text-slate-500">{t.serials[0]}</span>}
-                <span className="text-xs text-slate-600 dark:text-slate-300">{t.note}</span>
-                <span className="ml-auto text-xs text-slate-500">by {t.by_name}</span>
-              </div>
-            ))}
-          </div>
+        {tab === "fiber" && (fiberOut.length ? (
+          <>
+            <input className={input} aria-label="Search client" placeholder="Search client ID" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {fiberOut.filter((f) => f.client_id.toLowerCase().includes(k)).map((f) => <FiberCard key={`${f.client_id}-${f.item_id}`} f={f} />)}
+            </div>
+          </>
+        ) : <p className={`${card} py-12 text-center text-sm ${muted}`}>No fiber is outstanding at any client.</p>)}
+
+        {tab === "material" && <MaterialForm items={items} />}
+
+        {ledgerOk && recent.length > 0 && (
+          <section className={`${card} p-4`}>
+            <h2 className="mb-2 font-semibold">Recently received</h2>
+            <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+              {recent.map((t) => (
+                <li key={t.id} className="flex justify-between gap-3 py-2">
+                  <span><b>{t.item_name}</b> {t.serials?.[0]}<span className={`block text-xs ${muted}`}>{t.note}</span></span>
+                  <span className={`whitespace-nowrap text-right text-xs ${muted}`}>{new Date(t.at).toLocaleDateString("en-GB")}<br />{t.by_name}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
       </div>
     </Need>

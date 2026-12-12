@@ -17,16 +17,16 @@ const formatMac = (v: string) =>
 const TYPES: Record<string, string> = { SERIALIZED: "Serialized", LENGTH_BASED: "Fiber", QUANTITY_BASED: "Quantity" };
 
 const field =
-  "w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/25 [color-scheme:light] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-400 dark:[color-scheme:dark]";
+  "w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/25 [color-scheme:light] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-400 dark:[color-scheme:dark]";
 const panel = "rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900";
 const muted = "text-slate-500 dark:text-slate-400";
-const link = "text-sm font-medium text-blue-700 hover:underline dark:text-blue-400";
+const link = "text-sm font-medium text-teal-700 hover:underline dark:text-teal-400";
 const badge = "rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300";
 
 function Step({ n, title, hint }: { n: number; title: string; hint: string }) {
   return (
     <div className="flex items-start gap-3">
-      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-sm font-semibold text-white">{n}</span>
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-teal-600 text-sm font-semibold text-white">{n}</span>
       <div>
         <h2 className="font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
         <p className={`text-sm ${muted}`}>{hint}</p>
@@ -172,7 +172,7 @@ export default function Purchases() {
             <section className={panel}>
               <Step n={1} title="Select item" hint="Search by name, model or category." />
               {item ? (
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/40">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 p-3 dark:border-teal-900 dark:bg-teal-950/40">
                   <div>
                     <p className="font-semibold">{item.name} <span className={badge}>{TYPES[item.tracking]}</span></p>
                     <p className={`text-sm ${muted}`}>{[item.brand_model, item.category].filter(Boolean).join(", ")}</p>
@@ -196,7 +196,7 @@ export default function Purchases() {
                   <div className="flex flex-wrap gap-2">
                     {[["", "All"], ...Object.entries(TYPES)].map(([key, name]) => (
                       <button key={key} type="button" aria-pressed={type === key} onClick={() => setType(key)}
-                        className={`rounded-full border px-3 py-1 text-sm ${type === key ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300"}`}>
+                        className={`rounded-full border px-3 py-1 text-sm ${type === key ? "border-teal-600 bg-teal-600 text-white" : "border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300"}`}>
                         {name}
                       </button>
                     ))}
@@ -271,7 +271,7 @@ export default function Purchases() {
             </section>
           </div>
 
-          <aside className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-5 lg:sticky lg:top-4 dark:border-slate-700 dark:bg-slate-900">
+          <aside className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 lg:sticky lg:top-4 dark:border-slate-700 dark:bg-slate-900">
             <h2 className="font-semibold">Purchase summary</h2>
             {item ? (
               <>
@@ -279,12 +279,12 @@ export default function Purchases() {
                   {rows.map(([k, v]) => (
                     <div key={k} className="flex justify-between gap-4 py-2">
                       <dt className={muted}>{k}</dt>
-                      <dd className={`text-right font-medium ${k === "Adding" ? "text-emerald-700 dark:text-emerald-400" : ""}`}>{v}</dd>
+                      <dd className={`text-right font-medium ${k === "Adding" ? "text-teal-700 dark:text-teal-300" : ""}`}>{v}</dd>
                     </div>
                   ))}
                 </dl>
-                <div className="rounded-xl bg-white p-4 dark:bg-slate-950">
-                  <p className={`text-sm ${muted}`}>Total purchase value</p>
+                <div className="rounded-xl bg-teal-600 p-4 text-white dark:bg-teal-900">
+                  <p className="text-sm text-teal-50">Total purchase value</p>
                   <p className="text-3xl font-semibold tabular-nums">{taka(total * unitCost)}</p>
                 </div>
               </>
@@ -292,7 +292,7 @@ export default function Purchases() {
               <p className={`text-sm ${muted}`}>Select an item to see the summary.</p>
             )}
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/50 dark:text-red-300">{error}</p>}
-            <button disabled={!item || total <= 0} className="w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-40">
+            <button disabled={!item || total <= 0} className="w-full rounded-lg bg-teal-600 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-700 focus-visible:ring-2 focus-visible:ring-teal-400 disabled:cursor-not-allowed disabled:opacity-40">
               Confirm stock in
             </button>
             <Msg m={msg} />

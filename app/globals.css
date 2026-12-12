@@ -13,3 +13,44 @@ body {
 .font-mono {
   font-family: var(--font-app-mono), ui-monospace, monospace;
 }
+
+
+
+@theme {
+  /* Brand: deep teal */
+  --color-brand: #0d7d78;
+  --color-teal-50: #effcfa;
+  --color-teal-100: #d5f6f1;
+  --color-teal-200: #aeece4;
+  --color-teal-300: #76dcd2;
+  --color-teal-400: #3cc4bb;
+  --color-teal-500: #1ea8a1;
+  --color-teal-600: #0d7d78;
+  --color-teal-700: #0f6a67;
+  --color-teal-800: #115553;
+  --color-teal-900: #124745;
+  --color-teal-950: #062e2e;
+
+  /* Neutrals: cool grey with a slight teal tint */
+  --color-slate-50: #f5f8f8;
+  --color-slate-100: #ecf1f2;
+  --color-slate-200: #dde5e7;
+  --color-slate-300: #c5d1d4;
+  --color-slate-400: #8fa1a7;
+  --color-slate-500: #5f737a;
+  --color-slate-600: #47595f;
+  --color-slate-700: #33444a;
+  --color-slate-800: #1e2d33;
+  --color-slate-900: #132026;
+  --color-slate-950: #0a1418;
+}
+
+::selection {
+  background: #aeece4;
+  color: #062e2e;
+}
+
+:focus-visible {
+  outline: 2px solid #1ea8a1;
+  outline-offset: 2px;
+}

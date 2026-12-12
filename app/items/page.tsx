@@ -5,7 +5,7 @@ import { db } from "@/lib/firebase";
 import { useQ, useAction } from "@/lib/hooks";
 import { useAuth } from "@/components/AuthProvider";
 import { InventoryItem, Tracking, Unit, StockTransaction } from "@/types/inventory";
-import { Msg, Need, Table, btn2, inp, taka } from "@/components/ui";
+import { Msg, Need, taka } from "@/components/ui";
 
 type Item = InventoryItem & { image_url?: string };
 type Form = { name: string; brand_model: string; category: string; unit: Unit; tracking: Tracking; min_stock: number; image_url: string };
@@ -24,12 +24,14 @@ const TRACK: Record<Tracking, { title: string; desc: string; unit: Unit }> = {
 type St = "IN" | "LOW" | "OUT";
 const stOf = (i: Item): St => (i.current_stock <= 0 ? "OUT" : i.current_stock <= i.min_stock ? "LOW" : "IN");
 const ST = {
-  IN: { label: "In stock", soft: "bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300" },
-  LOW: { label: "Low stock", soft: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" },
-  OUT: { label: "Out of stock", soft: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" },
+  IN: { label: "In stock", soft: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300" },
+  LOW: { label: "Low stock", soft: "bg-amber-50 text-amber-700 ring-1 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300" },
+  OUT: { label: "Out of stock", soft: "bg-rose-50 text-rose-700 ring-1 ring-rose-600/20 dark:bg-rose-500/10 dark:text-rose-300" },
 };
 const card = "rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const primary = "rounded-lg bg-teal-600 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-40";
+const inp = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100";
+const btn2 = "rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800";
 const muted = "text-slate-500 dark:text-slate-400";
 
 function Picture({ item, className }: { item: Pick<Item, "image_url" | "tracking" | "name">; className: string }) {
@@ -67,7 +69,7 @@ export default function Items() {
   const items = useQ<Item>(() => collection(db, "items"), "i");
   const isAdmin = user?.role === "admin"; const showMoney = can("can_view_dashboard_financials");
 
-  const [view, setView] = useState<"grid" | "list">("grid");
+  const [view, setView] = useState<"grid" | "list">("list");
   useEffect(() => { try { const v = localStorage.getItem("items_view"); if (v === "grid" || v === "list") setView(v); } catch {} }, []);
   const changeView = (v: "grid" | "list") => { setView(v); try { localStorage.setItem("items_view", v); } catch {} };
 
@@ -141,84 +143,105 @@ export default function Items() {
     a.download = "items.csv"; a.click(); URL.revokeObjectURL(a.href);
   };
 
-  const rows = list.map(i => [
-    <button key="n" onClick={() => setOpenId(i.id)} className="flex min-w-[12rem] items-center gap-3 text-left">
-      <Picture item={i} className="h-11 w-11 rounded-lg" />
-      <span><span className="block font-medium hover:text-teal-600">{i.name}</span><span className={`block text-xs ${muted}`}>{i.brand_model}</span></span>
-    </button>,
-    i.category, TRACK[i.tracking].title,
-    <b key="a" className="whitespace-nowrap tabular-nums">{i.current_stock.toLocaleString("en-BD")} {i.unit}</b>,
-    ...(showMoney ? [taka(i.current_stock * i.avg_unit_cost)] : []),
-    <Badge key="s" s={stOf(i)} />,
-    <button key="e" className="text-sm font-medium text-teal-700 dark:text-teal-300" onClick={() => openForm(i)}>Edit</button>,
-  ]);
-
-  const stats: [string, React.ReactNode, "ALL" | St][] = [["Total items", items.length, "ALL"], ["In stock", count("IN"), "IN"], ["Low stock", count("LOW"), "LOW"], ["Out of stock", count("OUT"), "OUT"]];
+  const tabs: ["ALL" | St, string, number][] = [["ALL", "All", items.length], ["IN", "In stock", count("IN")], ["LOW", "Low stock", count("LOW")], ["OUT", "Out of stock", count("OUT")]];
+  const head = ["Item", "Category", "Available", ...(showMoney ? ["Value"] : []), "Status"];
 
   return (
     <Need p="can_create_edit_items">
-      <div className="space-y-5">
+      <div className="space-y-4 text-slate-900 dark:text-slate-100">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Items</h1>
-            <p className={`text-sm ${muted}`}>{cats.length} categories{showMoney ? `, total stock value ${taka(value)}` : ""}</p>
+            <h1 className="text-2xl font-bold tracking-tight">Items</h1>
+            <p className={`text-sm ${muted}`}>{items.length} items in {cats.length} categories{showMoney ? `, worth ${taka(value)}` : ""}</p>
           </div>
           <div className="flex gap-2">
             <button className={btn2} onClick={exportCsv} disabled={!list.length}>Export CSV</button>
-            <button className={primary} onClick={() => openForm()}>Add item</button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {stats.map(([label, n, k]) => (
-            <button key={k} onClick={() => setStatus(k)} aria-pressed={status === k} className={`${card} p-4 text-left ${status === k ? "!border-teal-600 ring-1 ring-teal-600" : ""}`}>
-              <span className={`block text-sm ${muted}`}>{label}</span><span className="text-2xl font-semibold tabular-nums">{n}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className={`${card} grid gap-2 p-3 sm:grid-cols-[1fr_auto_auto_auto]`}>
-          <input className={inp} placeholder="Search name, brand or category" aria-label="Search items" value={search} onChange={e => setSearch(e.target.value)} />
-          <select className={inp} aria-label="Category" value={cat} onChange={e => setCat(e.target.value)}>
-            <option value="All">All categories</option>{cats.map(c => <option key={c}>{c}</option>)}
-          </select>
-          <select className={inp} aria-label="Sort by" value={sort} onChange={e => setSort(e.target.value)}>
-            <option value="name">Name A to Z</option><option value="low">Lowest stock first</option>{showMoney && <option value="value">Highest value first</option>}
-          </select>
-          <div className="flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800" role="group" aria-label="View">
-            {(["grid", "list"] as const).map(v => (
-              <button key={v} onClick={() => changeView(v)} aria-pressed={view === v} className={`rounded-md px-3 py-1 text-sm capitalize ${view === v ? "bg-teal-600 text-white" : muted}`}>{v}</button>
-            ))}
+            <button className={primary} onClick={() => openForm()}>+ Add item</button>
           </div>
         </div>
         {!modal && <Msg m={msg} />}
 
-        {!list.length ? (
-          <div className={`${card} py-14 text-center`}>
-            <p className="font-medium">{items.length ? "No items match your filters" : "No items yet"}</p>
-            <button className={`${primary} mt-3`} onClick={() => { if (!items.length) return openForm(); setSearch(""); setCat("All"); setStatus("ALL"); }}>{items.length ? "Reset filters" : "Add first item"}</button>
-          </div>
-        ) : view === "list" ? (
-          <div className={`${card} overflow-x-auto p-4`}><Table head={["Item", "Category", "Type", "Available", ...(showMoney ? ["Value"] : []), "Status", ""]} rows={rows} /></div>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {list.map(i => (
-              <button key={i.id} onClick={() => setOpenId(i.id)} className={`${card} overflow-hidden text-left transition hover:border-teal-500 hover:shadow-md`}>
-                <Picture item={i} className="aspect-[4/3] w-full" />
-                <span className="block space-y-3 border-t border-slate-100 p-4 dark:border-slate-800">
-                  <span className="block">
-                    <span className="block truncate font-semibold">{i.name}</span>
-                    <span className={`block truncate text-sm ${muted}`}>{[i.brand_model, i.category].filter(Boolean).join(", ")}</span>
-                  </span>
-                  <span className="flex items-end justify-between gap-2">
-                    <span className="text-xl font-semibold tabular-nums">{i.current_stock.toLocaleString("en-BD")} <span className={`text-sm font-normal ${muted}`}>{i.unit}</span></span>
-                    <Badge s={stOf(i)} />
-                  </span>
-                </span>
+        <section className={`${card} overflow-hidden`}>
+          <div className="flex gap-6 overflow-x-auto border-b border-slate-200 px-4 dark:border-slate-800">
+            {tabs.map(([k, label, n]) => (
+              <button key={k} onClick={() => setStatus(k)} aria-pressed={status === k}
+                className={`whitespace-nowrap border-b-2 py-3 text-sm font-semibold ${status === k ? "border-teal-600 text-teal-700 dark:text-teal-300" : `border-transparent ${muted}`}`}>
+                {label}<span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs dark:bg-slate-800">{n}</span>
               </button>
             ))}
           </div>
-        )}
+
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
+            <div className="min-w-[14rem] flex-1">
+              <input className={inp} placeholder="Search name, brand or category" aria-label="Search items" value={search} onChange={e => setSearch(e.target.value)} />
+            </div>
+            <div className="w-44">
+              <select className={inp} aria-label="Category" value={cat} onChange={e => setCat(e.target.value)}>
+                <option value="All">All categories</option>{cats.map(c => <option key={c}>{c}</option>)}
+              </select>
+            </div>
+            <div className="w-44">
+              <select className={inp} aria-label="Sort by" value={sort} onChange={e => setSort(e.target.value)}>
+                <option value="name">Name A to Z</option><option value="low">Lowest stock first</option>{showMoney && <option value="value">Highest value first</option>}
+              </select>
+            </div>
+            <div className="flex rounded-lg border border-slate-300 p-0.5 dark:border-slate-700" role="group" aria-label="View">
+              {(["list", "grid"] as const).map(v => (
+                <button key={v} onClick={() => changeView(v)} aria-pressed={view === v} className={`rounded-md px-3 py-1.5 text-sm capitalize ${view === v ? "bg-teal-600 text-white" : muted}`}>{v}</button>
+              ))}
+            </div>
+          </div>
+
+          {!list.length ? (
+            <div className="py-14 text-center">
+              <p className="font-medium">{items.length ? "No items match your filters" : "No items yet"}</p>
+              <button className={`${primary} mt-3`} onClick={() => { if (!items.length) return openForm(); setSearch(""); setCat("All"); setStatus("ALL"); }}>{items.length ? "Reset filters" : "Add first item"}</button>
+            </div>
+          ) : view === "list" ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className={`bg-slate-50 dark:bg-slate-800/60 ${muted}`}>
+                  <tr>{head.map(h => <th key={h} className="whitespace-nowrap border-r border-slate-200 px-4 py-2.5 font-semibold last:border-r-0 dark:border-slate-800">{h}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {list.map(i => (
+                    <tr key={i.id} onClick={() => setOpenId(i.id)} className="cursor-pointer border-t border-slate-200 even:bg-slate-50/70 hover:bg-teal-50 dark:border-slate-800 dark:even:bg-slate-800/30 dark:hover:bg-teal-950/40">
+                      <td className="border-r border-slate-200 px-4 py-2.5 dark:border-slate-800">
+                        <button className="flex min-w-[13rem] items-center gap-3 text-left">
+                          <Picture item={i} className="h-11 w-11 rounded-lg border border-slate-200 dark:border-slate-700" />
+                          <span><span className="block font-semibold">{i.name}</span><span className={`block text-xs ${muted}`}>{i.brand_model || TRACK[i.tracking].title}</span></span>
+                        </button>
+                      </td>
+                      <td className="border-r border-slate-200 px-4 dark:border-slate-800">{i.category}</td>
+                      <td className="whitespace-nowrap border-r border-slate-200 px-4 font-semibold tabular-nums dark:border-slate-800">{i.current_stock.toLocaleString("en-BD")} {i.unit}</td>
+                      {showMoney && <td className="whitespace-nowrap border-r border-slate-200 px-4 tabular-nums dark:border-slate-800">{taka(i.current_stock * i.avg_unit_cost)}</td>}
+                      <td className="px-4"><Badge s={stOf(i)} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="grid gap-3 p-3 md:grid-cols-2 xl:grid-cols-3">
+              {list.map(i => (
+                <button key={i.id} onClick={() => setOpenId(i.id)} className="flex gap-4 rounded-xl border border-slate-200 p-3 text-left hover:border-teal-500 hover:shadow-md dark:border-slate-800">
+                  <Picture item={i} className="h-24 w-24 rounded-lg border border-slate-100 dark:border-slate-800" />
+                  <span className="flex min-w-0 flex-1 flex-col justify-between">
+                    <span>
+                      <span className="block truncate font-semibold">{i.name}</span>
+                      <span className={`block truncate text-sm ${muted}`}>{[i.brand_model, i.category].filter(Boolean).join(", ")}</span>
+                    </span>
+                    <span className="flex items-center justify-between gap-2">
+                      <b className="text-lg tabular-nums">{i.current_stock.toLocaleString("en-BD")} <span className={`text-sm font-normal ${muted}`}>{i.unit}</span></b>
+                      <Badge s={stOf(i)} />
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          <p className={`border-t border-slate-200 px-4 py-2 text-xs dark:border-slate-800 ${muted}`}>Showing {list.length} of {items.length} items</p>
+        </section>
 
         {open && (
           <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/60" onClick={() => setOpenId(null)}>
