@@ -1,2 +1,15 @@
 @tailwind base; @tailwind components; @tailwind utilities;
+
+
 body { @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased; }
+
+
+
+
+body {
+  font-family: var(--font-app), system-ui, sans-serif;
+}
+
+.font-mono {
+  font-family: var(--font-app-mono), ui-monospace, monospace;
+}
