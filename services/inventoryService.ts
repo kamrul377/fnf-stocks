@@ -1,12 +1,13 @@
 import { doc, collection, runTransaction, Transaction } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { ClientFiber, DeviceSerial, DeviceStatus, Drum, InventoryItem, Requisition, StockTransaction, UserProfile } from "@/types/inventory";
+import { ClientFiber, DeviceSerial, DeviceStatus, InventoryItem, Requisition, StockTransaction, UserProfile } from "@/types/inventory";
 
 const itemRef = (id: string) => doc(db, "items", id);
 const serialRef = (sn: string) => doc(db, "serials", sn.trim().toUpperCase());
 const drumRef = (id: string) => doc(db, "drums", id);
 const cfRef = (client: string, itemId: string) => doc(db, "client_fiber", `${client.trim().replace(/\//g, "_")}__${itemId}`);
 const clean = <T,>(o: T) => JSON.parse(JSON.stringify(o)) as T; // strips undefined
+const IN_STORE = ["IN_STOCK", "RETURNED_USED"];
 
 function logTx(t: Transaction, u: UserProfile, p: Omit<StockTransaction, "by" | "by_name" | "at">) {
   t.set(doc(collection(db, "transactions")), clean({ ...p, by: u.uid, by_name: u.name, at: Date.now() }));
@@ -15,9 +16,8 @@ function logTx(t: Transaction, u: UserProfile, p: Omit<StockTransaction, "by" | 
 /* ---------- PURCHASE / STOCK-IN ---------- */
 export interface PurchaseInput {
   item_id: string; invoice_no: string; supplier?: string; unit_cost: number;
-  qty?: number;                                              // QUANTITY_BASED
+  qty?: number;                                              // quantity, or total fiber length
   units?: { serial_number: string; mac_address?: string }[]; // SERIALIZED
-  drums?: { id: string; length: number }[];                  // LENGTH_BASED
 }
 export async function recordPurchase(u: UserProfile, p: PurchaseInput) {
   return runTransaction(db, async t => {
@@ -38,16 +38,6 @@ export async function recordPurchase(u: UserProfile, p: PurchaseInput) {
         t.set(serialRef(norm[i]), clean(d)); serials.push(norm[i]);
       });
       added = units.length;
-    } else if (item.tracking === "LENGTH_BASED") {
-      const drums = p.drums ?? [];
-      if (!drums.length) throw new Error("Add at least one drum");
-      const snaps = await Promise.all(drums.map(d => t.get(drumRef(d.id))));
-      snaps.forEach((s, i) => { if (s.exists()) throw new Error(`Drum already exists: ${drums[i].id}`); });
-      drums.forEach(d => {
-        if (d.length <= 0) throw new Error("Length must be > 0");
-        t.set(drumRef(d.id), { id: d.id, item_id: item.id, initial_length: d.length, remaining_length: d.length } as Drum);
-        added += d.length;
-      });
     } else {
       if (!p.qty || p.qty <= 0) throw new Error("Quantity must be > 0");
       added = p.qty;
@@ -61,47 +51,51 @@ export async function recordPurchase(u: UserProfile, p: PurchaseInput) {
 }
 
 /* ---------- ISSUE (shared by direct withdraw + requisition fulfilment) ---------- */
-export interface IssueLine { item_id: string; qty: number; serials?: string[]; drum_id?: string; }
+export interface IssueLine { item_id: string; qty: number; serials?: string[]; drum_id?: string; } // drum_id: unused, old UI compile er jonno
 export interface IssueTarget { status: DeviceStatus; reference: string; note?: string; }
 
 /** Phase 1: every read. Phase 2: every write (Firestore requires reads first). */
 async function issueLines(t: Transaction, u: UserProfile, lines: IssueLine[], tg: IssueTarget, type: "WITHDRAW" | "REQUEST_FULFILLED") {
-  const loaded: { item: InventoryItem; sn?: string[]; cur?: DeviceSerial[]; drum?: Drum; cf?: ClientFiber }[] = [];
+  const loaded: { item: InventoryItem; sn?: string[]; cur?: DeviceSerial[] }[] = [];
+  const stock: Record<string, number> = {};          // same item er ekadhik line er jonno
+  const fiber: Record<string, ClientFiber> = {};
+  const used = new Set<string>();
+
   for (const l of lines) {
     const item = (await t.get(itemRef(l.item_id))).data() as InventoryItem | undefined;
     if (!item) throw new Error("Item not found");
-    if (item.current_stock < l.qty) throw new Error(`${item.name}: insufficient stock (${item.current_stock})`);
+    if (!(l.qty > 0)) throw new Error(`${item.name}: quantity must be > 0`);
+    stock[item.id] ??= item.current_stock;
+    if (stock[item.id] < l.qty) throw new Error(`${item.name}: insufficient stock (${stock[item.id]})`);
+    stock[item.id] -= l.qty;
+
     if (item.tracking === "SERIALIZED") {
       const sn = (l.serials ?? []).map(s => s.trim().toUpperCase());
       if (sn.length !== l.qty) throw new Error(`${item.name}: select exactly ${l.qty} serial(s)`);
+      sn.forEach(s => { if (used.has(s)) throw new Error(`Serial selected twice: ${s}`); used.add(s); });
       const cur = (await Promise.all(sn.map(s => t.get(serialRef(s))))).map(s => s.data() as DeviceSerial | undefined);
       cur.forEach((d, k) => {
-        if (!d || d.item_id !== item.id || !["IN_STOCK", "RETURNED_USED"].includes(d.status)) throw new Error(`Serial unavailable: ${sn[k]}`);
+        if (!d || d.item_id !== item.id || !IN_STORE.includes(d.status)) throw new Error(`Serial unavailable: ${sn[k]}`);
       });
       loaded.push({ item, sn, cur: cur as DeviceSerial[] });
-    } else if (item.tracking === "LENGTH_BASED") {
-      if (!l.drum_id) throw new Error(`${item.name}: choose a drum`);
-      const drum = (await t.get(drumRef(l.drum_id))).data() as Drum | undefined;
-      if (!drum || drum.item_id !== item.id) throw new Error("Invalid drum");
-      if (drum.remaining_length < l.qty) throw new Error(`${item.name}: drum ${drum.id} has only ${drum.remaining_length} left`);
-      const cf = tg.status === "ASSIGNED_CLIENT"
-        ? (await t.get(cfRef(tg.reference, item.id))).data() as ClientFiber | undefined : undefined;
-      loaded.push({ item, drum, cf });
-    } else loaded.push({ item });
+      continue;
+    }
+    if (item.tracking === "LENGTH_BASED" && tg.status === "ASSIGNED_CLIENT") {
+      const old = fiber[item.id] ?? (await t.get(cfRef(tg.reference, item.id))).data() as ClientFiber | undefined;
+      fiber[item.id] = { client_id: tg.reference.trim(), item_id: item.id, item_name: item.name,
+        issued: (old?.issued ?? 0) + l.qty, recovered: old?.recovered ?? 0, lost: old?.lost ?? 0, updated_at: Date.now() } as ClientFiber;
+    }
+    loaded.push({ item });
   }
+
   lines.forEach((l, i) => {
-    const { item, sn, cur, drum, cf } = loaded[i];
+    const { item, sn, cur } = loaded[i];
     sn?.forEach((s, k) => t.update(serialRef(s), { status: tg.status, holder_ref: tg.reference,
       history: [...cur![k].history, { at: Date.now(), status: tg.status, ref: tg.reference, by: u.uid }] }));
-    if (drum) {
-      t.update(drumRef(drum.id), { remaining_length: drum.remaining_length - l.qty });
-      if (tg.status === "ASSIGNED_CLIENT") t.set(cfRef(tg.reference, item.id), clean({
-        client_id: tg.reference.trim(), item_id: item.id, item_name: item.name,
-        issued: (cf?.issued ?? 0) + l.qty, recovered: cf?.recovered ?? 0, lost: cf?.lost ?? 0, updated_at: Date.now() }));
-    }
-    t.update(itemRef(item.id), { current_stock: item.current_stock - l.qty });
-    logTx(t, u, { type, item_id: item.id, item_name: item.name, qty: -l.qty, serials: sn, drum_id: drum?.id, reference: tg.reference, note: tg.note });
+    logTx(t, u, { type, item_id: item.id, item_name: item.name, qty: -l.qty, serials: sn, reference: tg.reference, note: tg.note });
   });
+  Object.entries(stock).forEach(([id, current_stock]) => t.update(itemRef(id), { current_stock }));
+  Object.entries(fiber).forEach(([id, cf]) => t.set(cfRef(tg.reference, id), clean(cf)));
 }
 
 export const directWithdraw = (u: UserProfile, lines: IssueLine[], tg: IssueTarget) =>
@@ -128,7 +122,7 @@ export async function fulfillRequisition(u: UserProfile, reqId: string, lines: I
       : { status: "ASSIGNED_CLIENT", reference: req.reference };
     await issueLines(t, u, lines, target, "REQUEST_FULFILLED");
     t.update(rRef, clean({ status: "APPROVED_ISSUED", processed_by: u.uid, processed_at: Date.now(),
-      lines: req.lines.map((l, i) => ({ ...l, serials: lines[i]?.serials, drum_id: lines[i]?.drum_id })) }));
+      lines: req.lines.map((l, i) => ({ ...l, serials: lines[i]?.serials })) }));
   });
 }
 
@@ -147,9 +141,11 @@ export async function returnDevice(u: UserProfile, serial: string, as: "RETURNED
     const sRef = serialRef(serial), d = (await t.get(sRef)).data() as DeviceSerial | undefined;
     if (!d) throw new Error("Serial not found");
     const item = (await t.get(itemRef(d.item_id))).data() as InventoryItem;
+    // stock e age chilo kina dekhe hisab, jate duibar jog na hoy
+    const delta = Number(as === "RETURNED_USED") - Number(IN_STORE.includes(d.status));
     t.update(sRef, { status: as, history: [...d.history, { at: Date.now(), status: as, ref: note, by: u.uid }] });
-    if (as === "RETURNED_USED") t.update(itemRef(item.id), { current_stock: item.current_stock + 1 });
-    logTx(t, u, { type: "RETURN", item_id: item.id, item_name: item.name, qty: as === "RETURNED_USED" ? 1 : 0,
+    if (delta) t.update(itemRef(item.id), { current_stock: item.current_stock + delta });
+    logTx(t, u, { type: "RETURN", item_id: item.id, item_name: item.name, qty: delta,
       serials: [d.serial_number], reference: d.holder_ref, note: `${as} ${note}` });
   });
 }
@@ -166,37 +162,43 @@ export async function recoverFiber(u: UserProfile, client: string, itemId: strin
     if (length > outstanding) throw new Error(`Cannot recover more than ${outstanding} m`);
     const item = (await t.get(itemRef(itemId))).data() as InventoryItem;
     const loss = outstanding - length;
-    const drumId = `RET-${client.trim().replace(/[\/\s]/g, "_")}-${Date.now().toString(36).toUpperCase()}`;
-    if (length > 0) {
-      t.set(drumRef(drumId), { id: drumId, item_id: itemId, initial_length: length, remaining_length: length });
-      t.update(itemRef(itemId), { current_stock: item.current_stock + length });
-    }
+    if (length > 0) t.update(itemRef(itemId), { current_stock: item.current_stock + length });
     t.update(cRef, { recovered: cf.recovered + length, lost: cf.lost + loss, updated_at: Date.now(), last_note: note });
-    logTx(t, u, { type: "RETURN", item_id: itemId, item_name: item.name, qty: length, drum_id: length > 0 ? drumId : undefined,
+    logTx(t, u, { type: "RETURN", item_id: itemId, item_name: item.name, qty: length,
       reference: client.trim(), note: `Fiber recovered ${length} m of ${outstanding} m, loss ${loss} m. ${note}` });
   });
 }
 
-/* ---------- ADMIN DELETE (keeps item stock counters accurate) ---------- */
+/* ---------- RECEIVE UNUSED FIBER / MATERIAL FROM STAFF OR POP ---------- */
+export async function receiveStock(u: UserProfile, itemId: string, qty: number, from: string, note = "") {
+  if (!(qty > 0)) throw new Error("Quantity must be > 0");
+  if (!from.trim()) throw new Error("Enter who returned it");
+  return runTransaction(db, async t => {
+    const item = (await t.get(itemRef(itemId))).data() as InventoryItem | undefined;
+    if (!item) throw new Error("Item not found");
+    if (item.tracking === "SERIALIZED") throw new Error("Use serial receive for devices");
+    t.update(itemRef(itemId), { current_stock: item.current_stock + qty });
+    logTx(t, u, { type: "RETURN", item_id: itemId, item_name: item.name, qty,
+      reference: from.trim(), note: `Received from ${from.trim()}${note ? `. ${note}` : ""}` });
+  });
+}
+
+/* ---------- ADMIN DELETE ---------- */
 export async function deleteSerial(sn: string) {
   return runTransaction(db, async t => {
     const sRef = serialRef(sn), d = (await t.get(sRef)).data() as DeviceSerial | undefined;
     if (!d) return;
     const item = (await t.get(itemRef(d.item_id))).data() as InventoryItem | undefined;
-    if (item && ["IN_STOCK", "RETURNED_USED"].includes(d.status))
+    if (item && IN_STORE.includes(d.status))
       t.update(itemRef(item.id), { current_stock: Math.max(0, item.current_stock - 1) });
     t.delete(sRef);
   });
 }
+// Purono drum record muchle stock kombe na: stock ekhon sudhu item er total
 export async function deleteDrum(id: string) {
-  return runTransaction(db, async t => {
-    const dRef = drumRef(id), d = (await t.get(dRef)).data() as Drum | undefined;
-    if (!d) return;
-    const item = (await t.get(itemRef(d.item_id))).data() as InventoryItem | undefined;
-    if (item) t.update(itemRef(item.id), { current_stock: Math.max(0, item.current_stock - d.remaining_length) });
-    t.delete(dRef);
-  });
+  return runTransaction(db, async t => { t.delete(drumRef(id)); });
 }
+
 /* ---------- RECEIVE DEVICE FROM FIELD ---------- */
 export async function receiveDevice(u: UserProfile, serial: string, condition: "GOOD" | "FAULTY", fromLabel = "", note = "") {
   return runTransaction(db, async t => {

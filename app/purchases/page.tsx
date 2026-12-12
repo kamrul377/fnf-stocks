@@ -4,375 +4,300 @@ import { collection } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useQ, useAction } from "@/lib/hooks";
 import { useAuth } from "@/components/AuthProvider";
-import { Card, Msg, Need, btn, inp, taka } from "@/components/ui";
+import { Msg, Need, taka } from "@/components/ui";
 import { recordPurchase } from "@/services/inventoryService";
 import { InventoryItem } from "@/types/inventory";
+
+type Unit = { serial_number: string; mac_address: string };
+const emptyUnit = (): Unit => ({ serial_number: "", mac_address: "" });
+
+const formatMac = (v: string) =>
+  v.toUpperCase().replace(/[^0-9A-F]/g, "").slice(0, 12).match(/.{1,2}/g)?.join(":") ?? "";
+
+const TYPES: Record<string, string> = { SERIALIZED: "Serialized", LENGTH_BASED: "Fiber", QUANTITY_BASED: "Quantity" };
+
+const field =
+  "w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/25 [color-scheme:light] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-400 dark:[color-scheme:dark]";
+const panel = "rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900";
+const muted = "text-slate-500 dark:text-slate-400";
+const link = "text-sm font-medium text-blue-700 hover:underline dark:text-blue-400";
+const badge = "rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300";
+
+function Step({ n, title, hint }: { n: number; title: string; hint: string }) {
+  return (
+    <div className="flex items-start gap-3">
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-sm font-semibold text-white">{n}</span>
+      <div>
+        <h2 className="font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
+        <p className={`text-sm ${muted}`}>{hint}</p>
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block space-y-1.5">
+      <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{label}</span>
+      {children}
+    </label>
+  );
+}
 
 export default function Purchases() {
   const { user } = useAuth();
   const { msg, run } = useAction();
   const items = useQ<InventoryItem>(() => collection(db, "items"), "i");
+  const suppliers = useQ<{ id: string; name?: string }>(() => collection(db, "suppliers"), "s");
 
   const [id, setId] = useState("");
+  const [search, setSearch] = useState("");
+  const [type, setType] = useState("");
   const [inv, setInv] = useState("");
   const [sup, setSup] = useState("");
-  const [cost, setCost] = useState<string>("");
-  const [qty, setQty] = useState<string>("");
-
-  // Serialized ও Length-Based আইটেমের জন্য আলাদা রো (Row) স্টেট
-  const [serialRows, setSerialRows] = useState([{ serial_number: "", mac_address: "" }]);
-  const [drumRows, setDrumRows] = useState([{ id: "", length: "" }]);
+  const [cost, setCost] = useState("");
+  const [qty, setQty] = useState("");
+  const [units, setUnits] = useState<Unit[]>([emptyUnit()]);
+  const [bulk, setBulk] = useState("");
+  const [error, setError] = useState("");
 
   const item = items.find((i) => i.id === id);
+  const serialized = item?.tracking === "SERIALIZED";
+  const fiber = item?.tracking === "LENGTH_BASED";
 
-  // আইটেম পরিবর্তন হলে ইনপুট রিসেট
-  const handleItemChange = (newId: string) => {
-    setId(newId);
+  const q = search.trim().toLowerCase();
+  const results = items.filter(
+    (i) => (!type || i.tracking === type) && `${i.name} ${i.brand_model ?? ""} ${i.category ?? ""}`.toLowerCase().includes(q)
+  );
+
+  const filled = units.filter((u) => u.serial_number.trim());
+  const total = serialized ? filled.length : Number(qty) || 0;
+  const unitCost = Number(cost) || 0;
+  const current = Number(item?.current_stock || 0);
+  const round = (n: number) => Math.round(n * 100) / 100;
+
+  const resetStock = () => {
     setQty("");
-    setSerialRows([{ serial_number: "", mac_address: "" }]);
-    setDrumRows([{ id: "", length: "" }]);
+    setUnits([emptyUnit()]);
+    setBulk("");
+    setError("");
   };
 
-  // --- Serialized Row Handlers ---
-  const addSerialRow = () => setSerialRows([...serialRows, { serial_number: "", mac_address: "" }]);
-  const removeSerialRow = (idx: number) => {
-    if (serialRows.length > 1) setSerialRows(serialRows.filter((_, i) => i !== idx));
-  };
-  const updateSerialRow = (idx: number, field: "serial_number" | "mac_address", val: string) => {
-    const updated = [...serialRows];
-    updated[idx][field] = val;
-    setSerialRows(updated);
+  const pick = (newId: string) => {
+    setId(newId);
+    setSearch("");
+    resetStock();
   };
 
-  // --- Fiber / Drum Row Handlers ---
-  const addDrumRow = () => setDrumRows([...drumRows, { id: "", length: "" }]);
-  const removeDrumRow = (idx: number) => {
-    if (drumRows.length > 1) setDrumRows(drumRows.filter((_, i) => i !== idx));
-  };
-  const updateDrumRow = (idx: number, field: "id" | "length", val: string) => {
-    const updated = [...drumRows];
-    updated[idx][field] = val;
-    setDrumRows(updated);
+  const setUnit = (idx: number, patch: Partial<Unit>) =>
+    setUnits((list) => list.map((u, i) => (i === idx ? { ...u, ...patch } : u)));
+
+  const addBulk = () => {
+    const parsed = bulk
+      .split("\n")
+      .map((line) => line.trim().split(/[,\t ]+/))
+      .filter(([sn]) => sn)
+      .map(([sn, mac = ""]) => ({ serial_number: sn, mac_address: formatMac(mac) }));
+    if (!parsed.length) return;
+    setUnits((list) => [...list.filter((u) => u.serial_number || u.mac_address), ...parsed]);
+    setBulk("");
   };
 
-  // মোট পরিমাণ ও মোট খরচ ক্যালকুলেশন
-  const unitCostNum = Number(cost) || 0;
-  const totalLength = drumRows.reduce((sum, d) => sum + (Number(d.length) || 0), 0);
-  const totalQuantity =
-    item?.tracking === "QUANTITY_BASED"
-      ? Number(qty) || 0
-      : item?.tracking === "SERIALIZED"
-        ? serialRows.filter((s) => s.serial_number.trim()).length
-        : totalLength;
+  // Barcode scanners send Enter: move to the next box instead of submitting
+  const onScanEnter = (e: React.KeyboardEvent, next: number) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (next === units.length * 2) setUnits((list) => [...list, emptyUnit()]);
+    setTimeout(() => document.querySelector<HTMLInputElement>(`[data-scan="${next}"]`)?.focus(), 0);
+  };
 
-  const totalCost = totalQuantity * unitCostNum;
+  const validate = () => {
+    if (total <= 0) return "Quantity must be greater than 0.";
+    if (!serialized) return "";
+    if (units.some((u) => !u.serial_number.trim() || u.mac_address.length !== 17))
+      return "Each unit needs a serial number and a 12-character MAC. Remove any empty rows.";
+    const dup = (v: string[]) => new Set(v).size !== v.length;
+    if (dup(units.map((u) => u.serial_number.trim().toUpperCase()))) return "A serial number is entered twice.";
+    if (dup(units.map((u) => u.mac_address))) return "A MAC address is entered twice.";
+    return "";
+  };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !item) return;
+    const problem = validate();
+    setError(problem);
+    if (problem) return;
 
     run(async () => {
       await recordPurchase(user, {
         item_id: item.id,
         invoice_no: inv.trim(),
         supplier: sup.trim(),
-        unit_cost: unitCostNum,
-        qty: item.tracking === "QUANTITY_BASED" ? Number(qty) : totalQuantity,
-        units:
-          item.tracking === "SERIALIZED"
-            ? serialRows.map((s) => ({
-              serial_number: s.serial_number.trim(),
-              mac_address: s.mac_address.trim(),
-            }))
-            : undefined,
-        drums:
-          item.tracking === "LENGTH_BASED"
-            ? drumRows.map((d) => ({
-              id: d.id.trim(),
-              length: Number(d.length),
-            }))
-            : undefined,
+        unit_cost: unitCost,
+        qty: total,
+        units: serialized
+          ? units.map((u) => ({ serial_number: u.serial_number.trim(), mac_address: u.mac_address }))
+          : undefined,
       });
-
-      // সাবমিট সফল হলে ফর্ম ক্লিয়ার করা
       setInv("");
       setSup("");
       setCost("");
-      setQty("");
-      setSerialRows([{ serial_number: "", mac_address: "" }]);
-      setDrumRows([{ id: "", length: "" }]);
-    }, "Stock-In recorded successfully!");
+      resetStock();
+    }, "Stock-in recorded successfully.");
   };
+
+  const rows: [string, string][] = item
+    ? [
+        ["Item", item.name],
+        ["Invoice", inv || "Not entered"],
+        ["Supplier", sup || "Not entered"],
+        ["Unit cost", taka(unitCost)],
+        ["Current stock", `${current} ${item.unit}`],
+        ["Adding", `+${round(total)} ${item.unit}`],
+        ["New stock", `${round(current + total)} ${item.unit}`],
+      ]
+    : [];
 
   return (
     <Need p="can_record_purchase">
-      <div className="max-w-3xl mx-auto">
-        <Card title="Record Purchase / Stock-In">
-          <form onSubmit={submit} className="space-y-5">
-            {/* Step 1: Select Item */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-gray-600 uppercase">
-                Select Inventory Item *
-              </label>
-              <select
-                className={inp}
-                value={id}
-                onChange={(e) => handleItemChange(e.target.value)}
-                required
-              >
-                <option value="">-- Choose an item to stock-in --</option>
-                {items.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name} {i.brand_model ? `(${i.brand_model})` : ""} — [{i.tracking}]
-                  </option>
-                ))}
-              </select>
+      <div className="mx-auto max-w-6xl space-y-5 text-slate-900 dark:text-slate-100">
+        <header className="border-b border-slate-200 pb-4 dark:border-slate-800">
+          <h1 className="text-2xl font-semibold tracking-tight">Stock In</h1>
+          <p className={`text-sm ${muted}`}>Record purchased materials and devices against a supplier invoice.</p>
+        </header>
 
-              {/* Selected Item Quick Info Banner */}
-              {item && (
-                <div className="mt-2 p-3 rounded-lg bg-gray-50 border border-gray-200 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-3">
-                    {(item as any).image_url && (
-                      <img
-                        src={(item as any).image_url}
-                        alt={item.name}
-                        className="w-10 h-10 rounded object-cover border"
-                      />
-                    )}
-                    <div>
-                      <p className="font-semibold text-gray-800">{item.name}</p>
-                      <p className="text-gray-500">Category: {item.category}</p>
-                    </div>
+        <form onSubmit={submit} className="grid items-start gap-5 lg:grid-cols-[1fr_340px]">
+          <div className="min-w-0 space-y-5">
+            <section className={panel}>
+              <Step n={1} title="Select item" hint="Search by name, model or category." />
+              {item ? (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/40">
+                  <div>
+                    <p className="font-semibold">{item.name} <span className={badge}>{TYPES[item.tracking]}</span></p>
+                    <p className={`text-sm ${muted}`}>{[item.brand_model, item.category].filter(Boolean).join(", ")}</p>
                   </div>
-                  <div className="text-right">
-                    <p className="text-gray-500">Current Stock</p>
-                    <p className="font-bold text-gray-800 text-sm">
-                      {item.current_stock} {item.unit}
-                    </p>
-                  </div>
+                  <button type="button" onClick={() => pick("")} className={link}>Change</button>
                 </div>
+              ) : (
+                <>
+                  <input
+                    className={field}
+                    aria-label="Search items"
+                    placeholder="Search items"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      if (results[0]) pick(results[0].id);
+                    }}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {[["", "All"], ...Object.entries(TYPES)].map(([key, name]) => (
+                      <button key={key} type="button" aria-pressed={type === key} onClick={() => setType(key)}
+                        className={`rounded-full border px-3 py-1 text-sm ${type === key ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300"}`}>
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                  <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                    {results.map((i) => (
+                      <li key={i.id}>
+                        <button type="button" onClick={() => pick(i.id)} className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800">
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium">{i.name}</span>
+                            <span className={`block text-xs ${muted}`}>{[i.brand_model, i.category].filter(Boolean).join(", ")}</span>
+                          </span>
+                          <span className="shrink-0 text-right text-sm tabular-nums">
+                            {i.current_stock} {i.unit}
+                            <span className={`block text-xs ${muted}`}>{TYPES[i.tracking]}</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                    {!results.length && <li className={`p-4 text-sm ${muted}`}>No items found. Try another search or filter.</li>}
+                  </ul>
+                </>
               )}
-            </div>
+            </section>
 
-            {/* Step 2: Invoice, Supplier & Unit Cost (All Required) */}
-            <div className="grid sm:grid-cols-3 gap-4">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-gray-600 uppercase">
-                  Invoice / Memo No *
-                </label>
-                <input
-                  className={inp}
-                  placeholder="e.g. INV-2026-01"
-                  value={inv}
-                  onChange={(e) => setInv(e.target.value)}
-                  required
-                />
+            <section className={panel}>
+              <Step n={2} title="Purchase details" hint="Enter these exactly as shown on the invoice." />
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Field label="Invoice / memo no.">
+                  <input className={field} required value={inv} onChange={(e) => setInv(e.target.value)} placeholder="INV-2026-01" />
+                </Field>
+                <Field label="Supplier">
+                  <input className={field} required list="suppliers" value={sup} onChange={(e) => setSup(e.target.value)} placeholder="Supplier name" />
+                </Field>
+                <Field label={`Unit cost (৳${item ? ` per ${item.unit}` : ""})`}>
+                  <input className={field} required type="number" min={0.01} step="0.01" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0.00" />
+                </Field>
               </div>
+              <datalist id="suppliers">
+                {suppliers.map((s) => <option key={s.id} value={s.name ?? ""} />)}
+              </datalist>
+            </section>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-gray-600 uppercase">
-                  Supplier Name *
-                </label>
-                <input
-                  className={inp}
-                  placeholder="e.g. Star Tech / Vendor"
-                  value={sup}
-                  onChange={(e) => setSup(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-gray-600 uppercase">
-                  Unit Cost (৳{item ? ` / ${item.unit}` : ""}) *
-                </label>
-                <input
-                  className={inp}
-                  type="number"
-                  min={0.01}
-                  step="0.01"
-                  placeholder="0.00"
-                  value={cost}
-                  onChange={(e) => setCost(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-
-            {/* Step 3: Dynamic Stock Input Based on Tracking Type */}
-            {item?.tracking === "QUANTITY_BASED" && (
-              <div className="p-4 rounded-lg bg-blue-50/50 border border-blue-100 space-y-1.5">
-                <label className="text-xs font-semibold text-blue-900 uppercase">
-                  Purchase Quantity ({item.unit}) *
-                </label>
-                <input
-                  className={inp}
-                  type="number"
-                  min={1}
-                  placeholder={`Enter total ${item.unit} received`}
-                  value={qty}
-                  onChange={(e) => setQty(e.target.value)}
-                  required
-                />
-              </div>
-            )}
-
-            {/* FIBER / LENGTH_BASED INPUT (Crystal Clear Drum ID + Length) */}
-            {item?.tracking === "LENGTH_BASED" && (
-              <div className="p-4 rounded-lg bg-amber-50/50 border border-amber-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="text-xs font-bold text-amber-900 uppercase">
-                      Fiber Drums / Rolls Details *
-                    </h4>
-                    <p className="text-xs text-amber-700">
-                      Enter each drum/roll ID and its exact length in <strong>{item.unit}</strong>.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={addDrumRow}
-                    className="px-3 py-1.5 text-xs font-semibold bg-amber-600 text-white rounded-md hover:bg-amber-700"
-                  >
-                    + Add Another Drum
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  {drumRows.map((drum, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                      <div className="col-span-6">
-                        <input
-                          className={inp}
-                          placeholder={`Drum ID (e.g. DRUM-0${idx + 1})`}
-                          value={drum.id}
-                          onChange={(e) => updateDrumRow(idx, "id", e.target.value)}
-                          required
-                        />
+            <section className={panel}>
+              <Step n={3} title={serialized ? `Serial and MAC (${filled.length})` : "Quantity"}
+                hint={!item ? "Select an item first." : serialized ? "Type or scan each unit." : fiber ? "Enter the total length received." : "Enter the total quantity received."} />
+              {item && !serialized && (
+                <Field label={`${fiber ? "Total fiber length" : "Quantity"} (${item.unit})`}>
+                  <input className={`${field} text-lg font-semibold`} required type="number" min={fiber ? 0.01 : 1} step={fiber ? "0.01" : "1"} value={qty} onChange={(e) => setQty(e.target.value)} />
+                </Field>
+              )}
+              {serialized && (
+                <>
+                  {units.map((u, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <span className={`w-6 shrink-0 text-xs tabular-nums ${muted}`}>{idx + 1}</span>
+                      <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-2">
+                        <input className={field} data-scan={idx * 2} aria-label={`Serial number ${idx + 1}`} placeholder="Serial number" value={u.serial_number} onChange={(e) => setUnit(idx, { serial_number: e.target.value })} onKeyDown={(e) => onScanEnter(e, idx * 2 + 1)} />
+                        <input className={`${field} font-mono`} data-scan={idx * 2 + 1} aria-label={`MAC address ${idx + 1}`} placeholder="MAC address" value={u.mac_address} onChange={(e) => setUnit(idx, { mac_address: formatMac(e.target.value) })} onKeyDown={(e) => onScanEnter(e, idx * 2 + 2)} />
                       </div>
-                      <div className="col-span-5 relative">
-                        <input
-                          className={inp}
-                          type="number"
-                          min={1}
-                          step="0.01"
-                          placeholder={`Length (${item.unit})`}
-                          value={drum.length}
-                          onChange={(e) => updateDrumRow(idx, "length", e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div className="col-span-1 flex justify-center">
-                        {drumRows.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => removeDrumRow(idx)}
-                            className="text-red-500 hover:text-red-700 font-bold text-sm px-2 py-1"
-                            title="Remove Drum"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
+                      <button type="button" aria-label={`Remove unit ${idx + 1}`} disabled={units.length === 1} onClick={() => setUnits(units.filter((_, i) => i !== idx))} className="px-2 text-red-600 disabled:opacity-30 dark:text-red-400">✕</button>
                     </div>
                   ))}
-                </div>
+                  <button type="button" onClick={() => setUnits([...units, emptyUnit()])} className={link}>Add unit</button>
+                  <details className="text-sm">
+                    <summary className={`cursor-pointer ${muted}`}>Paste multiple units</summary>
+                    <textarea className={`${field} mt-2 font-mono`} rows={4} value={bulk} onChange={(e) => setBulk(e.target.value)} placeholder="One per line: SERIAL, MAC" />
+                    <button type="button" onClick={addBulk} className={`mt-2 ${link}`}>Add pasted units</button>
+                  </details>
+                </>
+              )}
+            </section>
+          </div>
 
-                <div className="pt-2 border-t border-amber-200/70 flex justify-between text-xs font-semibold text-amber-900">
-                  <span>Total Drums: {drumRows.length}</span>
-                  <span>
-                    Total Fiber Length: {totalLength} {item.unit}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* SERIALIZED INPUT (Clear Serial + MAC boxes) */}
-            {item?.tracking === "SERIALIZED" && (
-              <div className="p-4 rounded-lg bg-purple-50/50 border border-purple-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="text-xs font-bold text-purple-900 uppercase">
-                      Serialized Devices (ONU / Router) *
-                    </h4>
-                    <p className="text-xs text-purple-700">
-                      Enter Serial Number and MAC Address for each unit.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={addSerialRow}
-                    className="px-3 py-1.5 text-xs font-semibold bg-purple-600 text-white rounded-md hover:bg-purple-700"
-                  >
-                    + Add Unit
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  {serialRows.map((row, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                      <div className="col-span-6">
-                        <input
-                          className={inp}
-                          placeholder="Serial Number (SN) *"
-                          value={row.serial_number}
-                          onChange={(e) => updateSerialRow(idx, "serial_number", e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div className="col-span-5">
-                        <input
-                          className={inp}
-                          placeholder="MAC Address *"
-                          value={row.mac_address}
-                          onChange={(e) => updateSerialRow(idx, "mac_address", e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div className="col-span-1 flex justify-center">
-                        {serialRows.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => removeSerialRow(idx)}
-                            className="text-red-500 hover:text-red-700 font-bold text-sm px-2 py-1"
-                            title="Remove Unit"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
+          <aside className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-5 lg:sticky lg:top-4 dark:border-slate-700 dark:bg-slate-900">
+            <h2 className="font-semibold">Purchase summary</h2>
+            {item ? (
+              <>
+                <dl className="divide-y divide-slate-200 text-sm tabular-nums dark:divide-slate-800">
+                  {rows.map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-4 py-2">
+                      <dt className={muted}>{k}</dt>
+                      <dd className={`text-right font-medium ${k === "Adding" ? "text-emerald-700 dark:text-emerald-400" : ""}`}>{v}</dd>
                     </div>
                   ))}
+                </dl>
+                <div className="rounded-xl bg-white p-4 dark:bg-slate-950">
+                  <p className={`text-sm ${muted}`}>Total purchase value</p>
+                  <p className="text-3xl font-semibold tabular-nums">{taka(total * unitCost)}</p>
                 </div>
-
-                <div className="pt-2 border-t border-purple-200/70 text-xs font-semibold text-purple-900">
-                  Total Units to Stock-In: {serialRows.length} {item.unit}
-                </div>
-              </div>
+              </>
+            ) : (
+              <p className={`text-sm ${muted}`}>Select an item to see the summary.</p>
             )}
-
-            {/* Total Cost Summary & Submit */}
-            {item && (
-              <div className="p-3.5 rounded-lg bg-gray-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <span className="text-xs text-gray-400 block">Total Purchase Value</span>
-                  <span className="text-lg font-bold text-emerald-400">
-                    {taka(totalCost)}
-                  </span>
-                  <span className="text-xs text-gray-400 ml-2">
-                    ({totalQuantity} {item.unit} × {taka(unitCostNum)})
-                  </span>
-                </div>
-
-                <button className={`${btn} bg-emerald-600 hover:bg-emerald-700 px-6 py-2.5 font-semibold`}>
-                  ✓ Confirm Stock-In
-                </button>
-              </div>
-            )}
-
+            {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/50 dark:text-red-300">{error}</p>}
+            <button disabled={!item || total <= 0} className="w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-40">
+              Confirm stock in
+            </button>
             <Msg m={msg} />
-          </form>
-        </Card>
+          </aside>
+        </form>
       </div>
     </Need>
   );
