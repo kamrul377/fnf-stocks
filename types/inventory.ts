@@ -1,8 +1,10 @@
 export type Role = "admin" | "manager" | "noc" | "support" | "technician";
+
 export const PERMISSION_KEYS = [
   "can_view_dashboard_financials",
   "can_create_edit_items",
   "can_record_purchase",
+  "can_view_purchase_history",
   "can_direct_withdraw",
   "can_request_stock",
   "can_approve_requests",
@@ -12,6 +14,8 @@ export const PERMISSION_KEYS = [
   "can_manage_suppliers",
   "can_clear_stock",
 ] as const;
+
+
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 export type RolePermissions = Record<Role, Record<PermissionKey, boolean>>;
 
