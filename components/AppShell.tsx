@@ -2,15 +2,22 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
+import { logout } from "./Presence";
 import { useAuth } from "./AuthProvider";
 import { visibleNav } from "@/lib/nav";
+import RequestBell from "./RequestBell";
 
 type NavItem = { href: string; label: string; group?: string };
 type Theme = "light" | "dark" | "system";
 
 const P = {
+  wrench: "M14 6a4 4 0 0 0 5 5l-9 9-4-4 9-9z",
+  clipboard: "M9 4h6v3H9zM9 5H5v16h14V5h-4M9 12h6M9 16h4",
+  issue: "M4 14v6h16v-6M12 15V4M8 8l4-4 4 4",
+  device: "M3 14h18v6H3zM7 17h.01M11 17h.01M8 14 6 5M16 14l2-9",
+  hand: "M4 7h16v13H4zM9 7V4h6v3M4 12h16",
+  stack: "M12 3 3 8l9 5 9-5zM3 13l9 5 9-5",
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
   plus: "M12 8v8M8 12h8M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18",
   box: "M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10",
@@ -40,11 +47,16 @@ function Icon({ d, className = "h-[18px] w-[18px]" }: { d: string; className?: s
 const RULES: [RegExp, string, string][] = [
   [/dashboard|^\/ /, P.home, "Overview"],
   [/purchase|stock-in/, P.plus, "Inventory"],
+  [/\/rma/, P.wrench, "Operations"],
   [/return|rma|receive|damage/, P.undo, "Operations"],
-  [/withdraw|issue|assign|transfer|requisition|request/, P.swap, "Operations"],
+  [/handover|my.?stock/, P.hand, "Operations"],
+  [/requisition|request/, P.clipboard, "Operations"],
+  [/withdraw|issue/, P.issue, "Operations"],
+  [/assign|transfer/, P.swap, "Operations"],
+  [/device|serial/, P.device, "Inventory"],
   [/ledger|report|log|history|audit/, P.list, "Reports & admin"],
   [/supplier/, P.truck, "Inventory"],
-  [/item|product|stock|fiber|drum|serial/, P.box, "Inventory"],
+  [/item|product|stock|fiber|drum/, P.box, "Inventory"],
   [/user|staff|role/, P.users, "Reports & admin"],
   [/setting|config|permission/, P.gear, "Reports & admin"],
 ];
@@ -130,7 +142,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       <aside className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform dark:border-slate-800 dark:bg-slate-900 ${open ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
         <Link href="/" onClick={() => setOpen(false)} className="flex h-16 shrink-0 items-center gap-3 border-b border-slate-200 px-5 dark:border-slate-800">
-          <span className="grid h-9 w-9 place-items-center rounded-lg bg-teal-600 text-white"><Icon d={P.box} /></span>
+          <span className="grid h-9 w-9 place-items-center rounded-lg bg-teal-600 text-white"><Icon d={P.stack} /></span>
           <span className="leading-tight">
             <span className="block font-semibold tracking-tight">FnF Stocks</span>
             <span className="text-xs text-slate-500 dark:text-slate-400">Inventory and ISP operations</span>
@@ -172,6 +184,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <RequestBell href={nav.find((n) => /requisition/i.test(n.href))?.href ?? "/requisitions"} />
+
             <Dropdown label="Theme" width="w-40" button={<Icon d={themeIcon} />}>
               {(close) => themes.map(([key, label, icon]) => (
                 <button key={key} type="button" className={`${option} ${theme === key ? "font-semibold text-teal-700 dark:text-teal-300" : ""}`} onClick={() => { setTheme(key); close(); }}>
@@ -192,7 +206,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                       <span className="mt-1 inline-block rounded bg-teal-100 px-1.5 text-xs font-medium capitalize text-teal-800 dark:bg-teal-950 dark:text-teal-300">{user.role}</span>
                     </div>
                   </div>
-                  <button type="button" className={`${option} mt-1.5 text-red-600 dark:text-red-400`} onClick={() => signOut(auth)}>
+                  <button type="button" className={`${option} mt-1.5 text-red-600 dark:text-red-400`} onClick={logout}>
                     <Icon d={P.logout} />Log out
                   </button>
                 </>

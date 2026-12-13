@@ -1,786 +1,235 @@
 "use client";
-import { useState, useMemo } from "react";
-import { db } from "@/lib/firebase";
+import { useEffect, useState } from "react";
+import { collection, doc, updateDoc } from "firebase/firestore";
+import { auth, db } from "@/lib/firebase";
 import { useQ, useAction } from "@/lib/hooks";
 import { useAuth } from "@/components/AuthProvider";
-import { Msg, Need, btn, inp } from "@/components/ui";
+import { Msg, Need } from "@/components/ui";
 import { CREATABLE, createStaff } from "@/services/userService";
-import { collection, doc, updateDoc } from "firebase/firestore";
 import { Role, UserProfile } from "@/types/inventory";
-import {
-  Users as UsersIcon,
-  UserPlus,
-  ShieldCheck,
-  UserCheck,
-  UserX,
-  Search,
-  Mail,
-  Phone,
-  Lock,
-  BadgeCheck,
-  MapPin,
-  Hash,
-  Copy,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Wrench,
-  Radio,
-  Headphones,
-  Briefcase,
-  ShieldAlert,
-  PackageCheck,
-} from "lucide-react";
 
-const ALL_ROLES: Role[] = ["admin", "manager", "technician", "noc", "support"];
-
-type ExtendedUser = UserProfile & {
-  zone?: string;
-  staff_code?: string;
-  created_at?: number;
+type Staff = UserProfile & { zone?: string; staff_code?: string; last_seen?: any; last_logout?: any };
+const ROLES: Record<string, { label: string; hint: string }> = {
+  admin: { label: "Admin", hint: "Full control" },
+  manager: { label: "Manager", hint: "Approvals and stock oversight" },
+  technician: { label: "Technician", hint: "Field installation and repair" },
+  noc: { label: "NOC", hint: "POP and core network" },
+  support: { label: "Support", hint: "Customer tickets and replacements" },
 };
+const blank = { name: "", email: "", phone: "", password: "", role: "technician" as Role, zone: "", staff_code: "" };
+type Modal = { mode: "create" } | { mode: "edit" | "password" | "delete"; target: Staff };
 
-const ROLE_META: Record<
-  string,
-  {
-    label: string;
-    hint: string;
-    permissions: string[];
-    Icon: any;
-    badge: string;
-    avatar: string;
-  }
-> = {
-  admin: {
-    label: "System Admin",
-    hint: "Full system governance, user roles & store audit control",
-    permissions: ["Manage Users & Roles", "Approve & Issue Stock", "Master Inventory Control"],
-    Icon: ShieldAlert,
-    badge: "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800",
-    avatar: "bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800",
-  },
-  manager: {
-    label: "Store / Ops Manager",
-    hint: "Requisition approvals, serial/drum issuance & stock oversight",
-    permissions: ["Approve & Issue Stock", "View All Requisitions", "Manage Inventory"],
-    Icon: PackageCheck,
-    badge: "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800",
-    avatar: "bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800",
-  },
-  storekeeper: {
-    label: "Storekeeper",
-    hint: "Warehouse issuance, MAC/Serial scanning & RMA returns",
-    permissions: ["Approve & Issue Stock", "Log RMA / Returns"],
-    Icon: Briefcase,
-    badge: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800",
-    avatar: "bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800",
-  },
-  technician: {
-    label: "Field Technician",
-    hint: "FTTH installations, drop fiber splicing & CPE replacement",
-    permissions: ["Request Stock", "Track Own Requisitions", "Log Field Usage"],
-    Icon: Wrench,
-    badge: "bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800",
-    avatar: "bg-teal-100 text-teal-700 border-teal-200 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800",
-  },
-  noc: {
-    label: "NOC Engineer",
-    hint: "OLT/POP infrastructure, core backbone & outage tickets",
-    permissions: ["Request POP/Core Stock", "Ticket Requisitions"],
-    Icon: Radio,
-    badge: "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800",
-    avatar: "bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800",
-  },
-  support: {
-    label: "Customer Support",
-    hint: "Subscriber escalations, shifting & replacement tickets",
-    permissions: ["Create Client Requisitions", "Track Ticket Status"],
-    Icon: Headphones,
-    badge: "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
-    avatar: "bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
-  },
-};
+const card = "rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
+const muted = "text-slate-500 dark:text-slate-400";
+const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20 dark:border-slate-700 dark:bg-slate-950";
+const primary = "rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-40";
+const ghost = "rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800";
 
-const lbl =
-  "text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1.5";
+// Password change, edit, delete and forced logout need the Admin SDK, so they go through our own API
+async function adminApi(body: object) {
+  const token = await auth.currentUser?.getIdToken();
+  const res = await fetch("/api/admin/users", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+}
+
+const newPassword = () =>
+  Array.from(crypto.getRandomValues(new Uint32Array(10)), (n) => "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"[n % 54]).join("");
 
 export default function Users() {
   const { user } = useAuth();
   const { msg, run } = useAction();
-
-  // Live Firestore "users" collection
-  const users = useQ<ExtendedUser>(() => collection(db, "users"), "u");
-
-  const roles: Role[] = useMemo(() => {
-    if (!user) return ["technician"];
-    const allowed = CREATABLE[user.role] || [];
-    return allowed.length > 0 ? allowed : ALL_ROLES;
-  }, [user]);
-
-  // Onboarding Form State
-  const [showCreateForm, setShowCreateForm] = useState(true);
-  const [f, setF] = useState<{
-    name: string;
-    email: string;
-    phone: string;
-    password: string;
-    role: Role;
-    zone: string;
-    staff_code: string;
-  }>({
-    name: "",
-    email: "",
-    phone: "",
-    password: "",
-    role: roles.includes("technician") ? "technician" : roles[0] || "technician",
-    zone: "",
-    staff_code: "",
-  });
-
-  // Directory Filter & UI State
+  const users = useQ<Staff>(() => collection(db, "users"), "u");
+  const [modal, setModal] = useState<Modal | null>(null);
+  const [f, setF] = useState(blank);
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
-  const [roleFilter, setRoleFilter] = useState<string>("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "disabled">("all");
-  const [zoneFilter, setZoneFilter] = useState<string>("all");
-  const [busyUid, setBusyUid] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [role, setRole] = useState("");
 
-  const copyText = (id: string, text: string) => {
-    if (!text) return;
-    navigator.clipboard?.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+  // online / last seen / last logout
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const ms = (t: any) => t?.toMillis?.() ?? 0;
+  const isOnline = (u: Staff) => now - ms(u.last_seen) < 120_000;
+  const fmt = (t: any) => (ms(t) ? new Date(ms(t)).toLocaleString() : "Never");
+
+  const isAdmin = user?.role === "admin";
+  const creatable: Role[] = (user && CREATABLE[user.role]?.length ? CREATABLE[user.role] : Object.keys(ROLES)) as Role[];
+  const set = (patch: Partial<typeof blank>) => setF((p) => ({ ...p, ...patch }));
+  const q = search.trim().toLowerCase();
+  const list = users
+    .filter((u) => (!role || u.role === role) && [u.name, u.email, u.phone, u.zone, u.staff_code].join(" ").toLowerCase().includes(q))
+    .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  const onlineCount = users.filter(isOnline).length;
+
+  const open = (m: Modal) => {
+    setShow(false);
+    if (m.mode === "create") setF({ ...blank, role: creatable.includes("technician") ? "technician" : creatable[0] });
+    else setF({ ...blank, name: m.target.name ?? "", email: m.target.email ?? "", phone: m.target.phone ?? "", role: m.target.role, zone: m.target.zone ?? "", staff_code: m.target.staff_code ?? "" });
+    setModal(m);
   };
-
-  // Create Staff Account
-  const add = (e: React.FormEvent) => {
+  const perform = (job: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    run(async () => {
+      try { await job(); setModal(null); } finally { setBusy(false); }
+    }, done);
+  };
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
-    run(async () => {
-      await createStaff(user, {
-        name: f.name.trim(),
-        email: f.email.trim(),
-        phone: f.phone.trim(),
-        password: f.password,
-        role: f.role,
-        ...(f.zone.trim() ? { zone: f.zone.trim() } : {}),
-        ...(f.staff_code.trim() ? { staff_code: f.staff_code.trim().toUpperCase() } : {}),
-      } as any);
-
-      setF((prev) => ({
-        ...prev,
-        name: "",
-        email: "",
-        phone: "",
-        password: "",
-        zone: "",
-        staff_code: "",
-      }));
-    }, "Staff account created and added to directory.");
+    if (!user || !modal || busy) return;
+    if (modal.mode === "create") {
+      perform(() => createStaff(user, { ...f, name: f.name.trim(), email: f.email.trim(), phone: f.phone.trim(), zone: f.zone.trim(), staff_code: f.staff_code.trim().toUpperCase() } as any), "Staff account created");
+    } else if (modal.mode === "edit") perform(() => adminApi({ action: "edit", uid: modal.target.uid, profile: f }), "Account updated");
+    else if (modal.mode === "password") perform(() => adminApi({ action: "password", uid: modal.target.uid, password: f.password }), "Password changed");
+    else perform(() => adminApi({ action: "delete", uid: modal.target.uid }), "Account deleted");
   };
+  const toggleActive = (u: Staff) => run(() => updateDoc(doc(db, "users", u.uid), { active: !u.active }), `${u.name} ${u.active ? "disabled" : "enabled"}`);
+  const forceLogout = (u: Staff) => run(() => adminApi({ action: "logout", uid: u.uid }), `${u.name} logged out`);
 
-  // Update Role (Admin)
-  const handleRoleChange = (targetUser: ExtendedUser, newRole: Role) => {
-    if (!user || user.role !== "admin" || targetUser.role === newRole) return;
-    setBusyUid(targetUser.uid);
-    run(async () => {
-      await updateDoc(doc(db, "users", targetUser.uid), { role: newRole });
-    }, `${targetUser.name}'s role updated to ${ROLE_META[newRole]?.label || newRole}.`).finally(() => {
-      setBusyUid(null);
-    });
-  };
-
-  // Update POP / Zone (Admin)
-  const handleZoneUpdate = (targetUser: ExtendedUser, newZone: string) => {
-    if (!user || user.role !== "admin") return;
-    const trimmed = newZone.trim();
-    if ((targetUser.zone || "") === trimmed) return;
-    setBusyUid(targetUser.uid);
-    run(async () => {
-      await updateDoc(doc(db, "users", targetUser.uid), { zone: trimmed || null });
-    }, `Updated POP/Zone for ${targetUser.name}.`).finally(() => {
-      setBusyUid(null);
-    });
-  };
-
-  // Toggle Account Active / Disabled (Admin)
-  const handleStatusToggle = (targetUser: ExtendedUser) => {
-    if (!user || user.role !== "admin" || targetUser.uid === user.uid) return;
-    const nextActive = !targetUser.active;
-    setBusyUid(targetUser.uid);
-    run(async () => {
-      await updateDoc(doc(db, "users", targetUser.uid), { active: nextActive });
-    }, `${targetUser.name}'s account has been ${nextActive ? "enabled" : "disabled"}.`).finally(() => {
-      setBusyUid(null);
-    });
-  };
-
-  // Unique Zones from Firestore users
-  const zones = useMemo(() => {
-    const set = new Set<string>();
-    users.forEach((u) => {
-      if (u.zone?.trim()) set.add(u.zone.trim());
-    });
-    return Array.from(set).sort();
-  }, [users]);
-
-  // Filtered & Sorted Directory
-  const filteredUsers = useMemo(() => {
-    return [...users]
-      .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-      .filter((u) => {
-        const matchesRole = roleFilter === "all" || u.role === roleFilter;
-        const matchesStatus =
-          statusFilter === "all" || (statusFilter === "active" ? u.active : !u.active);
-        const matchesZone = zoneFilter === "all" || (u.zone || "") === zoneFilter;
-        const q = search.trim().toLowerCase();
-        const matchesSearch =
-          !q ||
-          u.name?.toLowerCase().includes(q) ||
-          u.email?.toLowerCase().includes(q) ||
-          u.phone?.toLowerCase().includes(q) ||
-          u.role?.toLowerCase().includes(q) ||
-          u.zone?.toLowerCase().includes(q) ||
-          u.staff_code?.toLowerCase().includes(q);
-        return matchesRole && matchesStatus && matchesZone && matchesSearch;
-      });
-  }, [users, search, roleFilter, statusFilter, zoneFilter]);
-
-  const activeCount = users.filter((u) => u.active).length;
-  const disabledCount = users.length - activeCount;
-  const fieldTechCount = users.filter((u) => u.role === "technician" && u.active).length;
-  const selectedRoleMeta = ROLE_META[f.role];
+  const form = modal?.mode === "create" || modal?.mode === "edit";
+  const needsPassword = modal?.mode === "create" || modal?.mode === "password";
+  const passwordField = needsPassword && (
+    <div className="space-y-1.5">
+      <label className="text-sm font-semibold" htmlFor="pw">{modal?.mode === "create" ? "Temporary password" : "New password"}</label>
+      <div className="flex gap-2">
+        <input id="pw" className={`${input} font-mono`} required minLength={6} autoComplete="new-password" type={show ? "text" : "password"} value={f.password} onChange={(e) => set({ password: e.target.value })} />
+        <button type="button" className={ghost} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
+        <button type="button" className={ghost} onClick={() => { set({ password: newPassword() }); setShow(true); }}>Generate</button>
+      </div>
+      <p className={`text-xs ${muted}`}>At least 6 characters. Copy it now and share it privately.</p>
+    </div>
+  );
+  const textField = (key: "name" | "email" | "phone" | "zone" | "staff_code", label: string, placeholder: string, required = false, type = "text") => (
+    <label className="block space-y-1.5 text-sm font-semibold">
+      {label}{!required && <span className={`font-normal ${muted}`}> (optional)</span>}
+      <input className={`${input} font-normal`} type={type} required={required} placeholder={placeholder} value={f[key]} onChange={(e) => set({ [key]: e.target.value })} />
+    </label>
+  );
 
   return (
     <Need p="can_create_users">
-      <div className="max-w-7xl mx-auto space-y-8 pb-12">
-        {/* ---------------- Page Header & KPI Strip ---------------- */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+      <div className="space-y-4 text-slate-900 dark:text-slate-100">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400 mb-1">
-              <ShieldCheck className="w-4 h-4" /> ISP Workforce & Access Governance
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Staff & Field Team Directory
-            </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Provision staff credentials, assign POP/Zone coverage, and control role-based store permissions.
-            </p>
+            <h1 className="text-2xl font-bold tracking-tight">Staff</h1>
+            <p className={`text-sm ${muted}`}>{users.length} accounts, {users.filter((u) => u.active).length} active, {onlineCount} online now</p>
           </div>
-
-          {/* 4 Operational KPI Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 shadow-2xs">
-              <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                <UsersIcon className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" /> Total Staff
-              </div>
-              <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5">
-                {users.length}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 shadow-2xs">
-              <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                <Wrench className="w-3.5 h-3.5 text-teal-600" /> Active Techs
-              </div>
-              <div className="text-xl font-bold text-teal-600 dark:text-teal-400 mt-0.5">
-                {fieldTechCount}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 shadow-2xs">
-              <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-emerald-500" /> Active
-              </div>
-              <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                {activeCount}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 shadow-2xs">
-              <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                <UserX className="w-3.5 h-3.5 text-rose-500" /> Disabled
-              </div>
-              <div className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-0.5">
-                {disabledCount}
-              </div>
-            </div>
-          </div>
+          <button className={primary} onClick={() => open({ mode: "create" })}>+ Add staff</button>
         </div>
+        {!modal && <Msg m={msg} />}
 
-        {/* ---------------- Create Staff Account Card (Collapsible) ---------------- */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowCreateForm(!showCreateForm)}
-            className="w-full flex items-center justify-between gap-4 p-5 sm:px-6 text-left hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition cursor-pointer"
-          >
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 border border-teal-200/70 dark:border-teal-800/70">
-                <UserPlus className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Onboard New Staff Member
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Create login credentials, assign ISP role, and set POP / Zone coverage.
-                </p>
-              </div>
-            </div>
-
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
-              {showCreateForm ? (
-                <>
-                  Hide Form <ChevronUp className="w-4 h-4" />
-                </>
-              ) : (
-                <>
-                  Add Staff <ChevronDown className="w-4 h-4" />
-                </>
-              )}
-            </span>
-          </button>
-
-          {showCreateForm && (
-            <div className="border-t border-slate-100 dark:border-slate-800 p-5 sm:p-6 space-y-5">
-              <form onSubmit={add} className="space-y-5">
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <div>
-                    <label className={lbl}>
-                      <BadgeCheck className="w-3.5 h-3.5" /> Full Name <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      className={inp}
-                      placeholder="e.g. Mahmudul Hasan"
-                      value={f.name}
-                      onChange={(e) => setF({ ...f, name: e.target.value })}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={lbl}>
-                      <Mail className="w-3.5 h-3.5" /> Work Email <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      className={inp}
-                      type="email"
-                      placeholder="staff@isp-network.com"
-                      value={f.email}
-                      onChange={(e) => setF({ ...f, email: e.target.value })}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={lbl}>
-                      <Phone className="w-3.5 h-3.5" /> Mobile Number <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      className={inp}
-                      type="tel"
-                      placeholder="017XXXXXXXX"
-                      value={f.phone}
-                      onChange={(e) => setF({ ...f, phone: e.target.value })}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={lbl}>
-                      <Lock className="w-3.5 h-3.5" /> Temporary Password <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      className={inp}
-                      type="password"
-                      minLength={6}
-                      placeholder="Minimum 6 characters"
-                      value={f.password}
-                      onChange={(e) => setF({ ...f, password: e.target.value })}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={lbl}>
-                      <MapPin className="w-3.5 h-3.5" /> Assigned POP / Zone (Optional)
-                    </label>
-                    <input
-                      className={inp}
-                      placeholder="e.g. Sulakbahar POP / GEC Zone"
-                      value={f.zone}
-                      onChange={(e) => setF({ ...f, zone: e.target.value })}
-                    />
-                  </div>
-
-                  <div>
-                    <label className={lbl}>
-                      <Hash className="w-3.5 h-3.5" /> Staff / Tech ID (Optional)
-                    </label>
-                    <input
-                      className={inp}
-                      placeholder="e.g. TECH-014"
-                      value={f.staff_code}
-                      onChange={(e) => setF({ ...f, staff_code: e.target.value })}
-                    />
-                  </div>
-                </div>
-
-                {/* Role Selector Cards + Live Capability Preview */}
-                <div className="space-y-2.5 pt-1">
-                  <label className={lbl}>
-                    <ShieldCheck className="w-3.5 h-3.5" /> Select Operational Role <span className="text-red-500">*</span>
-                  </label>
-                  <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-                    {roles.map((r) => {
-                      const meta = ROLE_META[r];
-                      const Icon = meta?.Icon || ShieldCheck;
-                      const active = f.role === r;
-                      return (
-                        <button
-                          type="button"
-                          key={r}
-                          onClick={() => setF({ ...f, role: r })}
-                          className={`text-left rounded-xl border p-3 transition cursor-pointer ${
-                            active
-                              ? "border-teal-600 bg-teal-50/60 dark:bg-teal-950/30 ring-2 ring-teal-600/20"
-                              : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <div
-                              className={`p-1.5 rounded-lg ${
-                                active
-                                  ? "bg-teal-600 text-white"
-                                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                              }`}
-                            >
-                              <Icon className="w-3.5 h-3.5" />
-                            </div>
-                            <span className="text-xs font-bold uppercase text-slate-900 dark:text-white">
-                              {r}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 line-clamp-2 leading-relaxed">
-                            {meta?.hint || "Standard staff access"}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Selected Role Permission Summary */}
-                  {selectedRoleMeta && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 px-4 py-2.5 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">
-                          {selectedRoleMeta.label} Permissions:
-                        </span>
-                        {selectedRoleMeta.permissions.map((perm) => (
-                          <span
-                            key={perm}
-                            className="rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                          >
-                            ✓ {perm}
-                          </span>
-                        ))}
-                      </div>
-
-                      <button
-                        type="submit"
-                        className={`${btn} px-5 py-2 font-semibold shadow-sm cursor-pointer inline-flex items-center gap-2 shrink-0`}
-                      >
-                        <UserPlus className="w-4 h-4" /> Create Staff Account
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </form>
-
-              <Msg m={msg} />
-            </div>
-          )}
-        </section>
-
-        {/* ---------------- Staff Directory Section ---------------- */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xs space-y-5">
-          {/* Header & Multi-Filter Controls */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Team Directory ({filteredUsers.length})
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {user?.role === "admin"
-                  ? "Manage roles, POP/Zone assignments, and account status in real time."
-                  : "Active and registered ISP staff directory."}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* Search Box */}
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  className={inp + " pl-9 text-xs py-2"}
-                  placeholder="Search name, ID, phone, POP…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-
-              {/* Zone Filter */}
-              {zones.length > 0 && (
-                <select
-                  aria-label="Filter by Zone"
-                  className={inp + " w-auto text-xs py-2"}
-                  value={zoneFilter}
-                  onChange={(e) => setZoneFilter(e.target.value)}
-                >
-                  <option value="all">All POPs / Zones</option>
-                  {zones.map((z) => (
-                    <option key={z} value={z}>
-                      {z}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {/* Status Filter */}
-              <select
-                aria-label="Filter by Status"
-                className={inp + " w-auto text-xs py-2"}
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as any)}
-              >
-                <option value="all">All Status</option>
-                <option value="active">Active Only</option>
-                <option value="disabled">Disabled Only</option>
+        <section className={`${card} overflow-hidden`}>
+          <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
+            <div className="min-w-[14rem] flex-1"><input className={input} aria-label="Search staff" placeholder="Search name, email, phone, zone or ID" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+            <div className="w-44">
+              <select className={input} aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
+                <option value="">All roles</option>{Object.entries(ROLES).map(([k, r]) => <option key={k} value={k}>{r.label}</option>)}
               </select>
             </div>
           </div>
-
-          {/* Role Filter Pills */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setRoleFilter("all")}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
-                roleFilter === "all"
-                  ? "bg-slate-900 text-white border-slate-900 dark:bg-teal-600 dark:border-teal-600"
-                  : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-              }`}
-            >
-              All Roles ({users.length})
-            </button>
-            {ALL_ROLES.map((r) => {
-              const cnt = users.filter((u) => u.role === r).length;
-              return (
-                <button
-                  type="button"
-                  key={r}
-                  onClick={() => setRoleFilter(r)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
-                    roleFilter === r
-                      ? "bg-slate-900 text-white border-slate-900 dark:bg-teal-600 dark:border-teal-600"
-                      : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  }`}
-                >
-                  {r.toUpperCase()} ({cnt})
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Responsive Directory Table */}
-          {filteredUsers.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-12 text-center space-y-2">
-              <UsersIcon className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
-              <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                No matching staff accounts found
-              </p>
-              <p className="text-xs text-slate-400">
-                Try adjusting your search query or clearing role/status filters.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <th className="py-3 px-4">Staff Member</th>
-                    <th className="py-3 px-4">Contact</th>
-                    <th className="py-3 px-4">POP / Zone</th>
-                    <th className="py-3 px-4">Role</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Access Control</th>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className={`bg-slate-50 dark:bg-slate-800/60 ${muted}`}>
+                <tr>{["Staff member", "Phone", "POP / zone", "Role", "Status", "Session", ...(isAdmin ? ["Actions"] : [])].map((h) => <th key={h} className="border-r border-slate-200 px-4 py-2.5 font-semibold last:border-r-0 dark:border-slate-800">{h}</th>)}</tr>
+              </thead>
+              <tbody>
+                {list.map((u) => (
+                  <tr key={u.uid} className="border-t border-slate-200 even:bg-slate-50/70 hover:bg-teal-50 dark:border-slate-800 dark:even:bg-slate-800/30 dark:hover:bg-teal-950/40">
+                    <td className="border-r border-slate-200 px-4 py-3 dark:border-slate-800">
+                      <div className="flex items-center gap-3">
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-600 font-semibold uppercase text-white">{u.name?.charAt(0) || "?"}</span>
+                        <span><b className="block">{u.name}{u.uid === user?.uid ? " (you)" : ""}</b><span className={`text-xs ${muted}`}>{u.email}{u.staff_code ? `, ${u.staff_code}` : ""}</span></span>
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap border-r border-slate-200 px-4 dark:border-slate-800">{u.phone || "Not set"}</td>
+                    <td className="border-r border-slate-200 px-4 dark:border-slate-800">{u.zone || "Not set"}</td>
+                    <td className="border-r border-slate-200 px-4 dark:border-slate-800">{ROLES[u.role]?.label ?? u.role}</td>
+                    <td className="border-r border-slate-200 px-4 dark:border-slate-800">
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.active ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" : "bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300"}`}>{u.active ? "Active" : "Disabled"}</span>
+                    </td>
+                    <td className="whitespace-nowrap border-r border-slate-200 px-4 text-xs dark:border-slate-800">
+                      {isOnline(u)
+                        ? <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">● Online</span>
+                        : <span className={muted}>Last seen: {fmt(u.last_seen)}</span>}
+                      <div className={muted}>Last logout: {fmt(u.last_logout)}</div>
+                    </td>
+                    {isAdmin && (
+                      <td className="px-4 py-2">
+                        <div className="flex gap-1.5 whitespace-nowrap">
+                          <button className={ghost} onClick={() => open({ mode: "edit", target: u })}>Edit</button>
+                          <button className={ghost} onClick={() => open({ mode: "password", target: u })}>Password</button>
+                          {u.uid !== user?.uid && <>
+                            {isOnline(u) && <button className={ghost} onClick={() => forceLogout(u)}>Logout</button>}
+                            <button className={ghost} onClick={() => toggleActive(u)}>{u.active ? "Disable" : "Enable"}</button>
+                            <button className={`${ghost} text-rose-600`} onClick={() => open({ mode: "delete", target: u })}>Delete</button>
+                          </>}
+                        </div>
+                      </td>
+                    )}
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                  {filteredUsers.map((u) => {
-                    const isSelf = user?.uid === u.uid;
-                    const canEdit = user?.role === "admin";
-                    const isBusy = busyUid === u.uid;
-                    const meta = ROLE_META[u.role] || ROLE_META.support;
-
-                    return (
-                      <tr
-                        key={u.uid}
-                        className={`transition ${
-                          !u.active
-                            ? "bg-slate-50/60 dark:bg-slate-900/40 opacity-75"
-                            : "hover:bg-slate-50/70 dark:hover:bg-slate-800/30"
-                        }`}
-                      >
-                        {/* 1. Staff Member */}
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-3">
-                            <div
-                              className={`w-10 h-10 rounded-full border flex items-center justify-center font-bold text-xs uppercase shrink-0 ${meta.avatar}`}
-                            >
-                              {u.name?.slice(0, 2) || "ST"}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                                <span className="truncate">{u.name}</span>
-                                {u.staff_code && (
-                                  <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                                    {u.staff_code}
-                                  </span>
-                                )}
-                                {isSelf && (
-                                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-teal-100 text-teal-800 dark:bg-teal-900 dark:text-teal-200">
-                                    YOU
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                                {u.email}
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-
-                        {/* 2. Contact + One-click Copy */}
-                        <td className="py-3.5 px-4">
-                          {u.phone ? (
-                            <button
-                              type="button"
-                              onClick={() => copyText(u.uid, u.phone)}
-                              title="Click to copy phone number"
-                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-teal-600 dark:hover:text-teal-400 transition cursor-pointer"
-                            >
-                              <span>{u.phone}</span>
-                              {copiedId === u.uid ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3 h-3 text-slate-400" />
-                              )}
-                            </button>
-                          ) : (
-                            <span className="text-xs text-slate-400">—</span>
-                          )}
-                        </td>
-
-                        {/* 3. POP / Zone Assignment (Inline editable for Admin) */}
-                        <td className="py-3.5 px-4">
-                          {canEdit ? (
-                            <input
-                              type="text"
-                              disabled={isBusy}
-                              defaultValue={u.zone || ""}
-                              placeholder="Assign POP/Zone…"
-                              onBlur={(e) => handleZoneUpdate(u, e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  (e.target as HTMLInputElement).blur();
-                                }
-                              }}
-                              className="w-40 rounded-lg border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-teal-500 bg-transparent focus:bg-white dark:focus:bg-slate-800 px-2 py-1 text-xs text-slate-700 dark:text-slate-300 placeholder:text-slate-400 focus:outline-none transition"
-                            />
-                          ) : u.zone ? (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                              <MapPin className="w-3 h-3 text-teal-600" /> {u.zone}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">Unassigned</span>
-                          )}
-                        </td>
-
-                        {/* 4. Role Selector / Badge */}
-                        <td className="py-3.5 px-4">
-                          {canEdit ? (
-                            <select
-                              aria-label={`Change role for ${u.name}`}
-                              disabled={isBusy}
-                              value={u.role}
-                              onChange={(e) => handleRoleChange(u, e.target.value as Role)}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold uppercase border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/40 cursor-pointer ${
-                                isBusy ? "opacity-50" : ""
-                              }`}
-                            >
-                              {ALL_ROLES.map((r) => (
-                                <option key={r} value={r}>
-                                  {r.toUpperCase()}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-semibold uppercase ${meta.badge}`}
-                            >
-                              {u.role}
-                            </span>
-                          )}
-                        </td>
-
-                        {/* 5. Account Status */}
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold ${
-                              u.active
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
-                                : "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800"
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                u.active ? "bg-emerald-500" : "bg-rose-500"
-                              }`}
-                            />
-                            {u.active ? "Active" : "Disabled"}
-                          </span>
-                        </td>
-
-                        {/* 6. Access Control */}
-                        <td className="py-3.5 px-4 text-right">
-                          {canEdit && !isSelf ? (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleStatusToggle(u)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer disabled:opacity-50 ${
-                                u.active
-                                  ? "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 dark:hover:bg-rose-950/70"
-                                  : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 dark:hover:bg-emerald-950/70"
-                              }`}
-                            >
-                              {u.active ? "Disable" : "Enable"}
-                            </button>
-                          ) : (
-                            <span className="text-xs text-slate-400 dark:text-slate-500">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                ))}
+                {!list.length && <tr><td colSpan={isAdmin ? 7 : 6} className={`py-12 text-center ${muted}`}>No staff found.</td></tr>}
+              </tbody>
+            </table>
+          </div>
         </section>
+
+        {modal && (
+          <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60">
+            <form onSubmit={submit} className="flex h-full w-full max-w-lg flex-col bg-white dark:bg-slate-900">
+              <header className="flex items-start justify-between border-b border-slate-200 p-5 dark:border-slate-800">
+                <div>
+                  <h2 className="text-lg font-bold">{{ create: "Add staff member", edit: "Edit account", password: "Change password", delete: "Delete account" }[modal.mode]}</h2>
+                  <p className={`text-sm ${muted}`}>{modal.mode === "create" ? "Creates a login and sets what they can access." : modal.target.name}</p>
+                </div>
+                <button type="button" aria-label="Close" className="px-2" onClick={() => setModal(null)}>✕</button>
+              </header>
+
+              <div className="flex-1 space-y-6 overflow-y-auto p-5">
+                {form && (
+                  <>
+                    <fieldset className="space-y-3">
+                      <legend className="mb-2 font-bold">Personal details</legend>
+                      {textField("name", "Full name", "Mahmudul Hasan", true)}
+                      {textField("email", "Work email", "staff@company.com", true, "email")}
+                      {textField("phone", "Mobile number", "017XXXXXXXX", true, "tel")}
+                    </fieldset>
+                    <fieldset>
+                      <legend className="mb-2 font-bold">Role</legend>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {(modal.mode === "create" ? creatable : Object.keys(ROLES) as Role[]).map((r) => (
+                          <button key={r} type="button" aria-pressed={f.role === r} disabled={modal.mode === "edit" && modal.target.uid === user?.uid} onClick={() => set({ role: r })}
+                            className={`rounded-xl border p-3 text-left disabled:opacity-50 ${f.role === r ? "border-teal-600 bg-teal-50 ring-1 ring-teal-600 dark:bg-teal-950/40" : "border-slate-200 dark:border-slate-700"}`}>
+                            <b className="block text-sm">{ROLES[r]?.label ?? r}</b><span className={`text-xs ${muted}`}>{ROLES[r]?.hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </fieldset>
+                    <fieldset className="grid gap-3 sm:grid-cols-2">
+                      <legend className="mb-2 font-bold">Work assignment</legend>
+                      {textField("zone", "POP / zone", "GEC Zone")}
+                      {textField("staff_code", "Staff ID", "TECH-014")}
+                    </fieldset>
+                  </>
+                )}
+                {passwordField}
+                {modal.mode === "delete" && <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">The login is removed permanently. Past ledger entries stay. This cannot be undone.</p>}
+                <Msg m={msg} />
+              </div>
+
+              <footer className="flex justify-end gap-2 border-t border-slate-200 p-4 dark:border-slate-800">
+                <button type="button" className={ghost} onClick={() => setModal(null)}>Cancel</button>
+                <button className={modal.mode === "delete" ? "rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40" : primary} disabled={busy}>
+                  {busy ? "Please wait…" : { create: "Create account", edit: "Save changes", password: "Change password", delete: "Delete account" }[modal.mode]}
+                </button>
+              </footer>
+            </form>
+          </div>
+        )}
       </div>
     </Need>
   );
